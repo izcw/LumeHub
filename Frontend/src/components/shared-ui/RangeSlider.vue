@@ -7,7 +7,7 @@
     role="slider"
     :aria-valuemin="min"
     :aria-valuemax="max"
-    :aria-valuenow="modelValue"
+    :aria-valuenow="Math.max(min, Math.min(max, modelValue))"
     :aria-disabled="disabled || undefined"
     tabindex="0"
     @pointerdown="onPointerDown"
@@ -49,10 +49,12 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:modelValue': [value: number]
   pointerdown: [event: PointerEvent]
+  'change-start': []
 }>()
 
 const rootRef = ref<HTMLDivElement | null>(null)
 const dragging = ref(false)
+let dragChanged = false
 
 const fillRatio = computed(() => {
   const span = props.max - props.min
@@ -90,6 +92,8 @@ function valueFromClientX(clientX: number): number {
 
 function emitValue(next: number) {
   if (next === props.modelValue) return
+  if (!dragging.value || !dragChanged) emit('change-start')
+  dragChanged = dragging.value
   emit('update:modelValue', next)
 }
 
@@ -115,6 +119,7 @@ function onPointerDown(event: PointerEvent) {
   emit('pointerdown', event)
   const el = rootRef.value
   if (!el) return
+  dragChanged = false
   dragging.value = true
   el.setPointerCapture(event.pointerId)
   emitValue(valueFromClientX(event.clientX))

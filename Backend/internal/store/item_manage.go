@@ -1,4 +1,4 @@
-﻿package store
+package store
 
 import (
 	"io"
@@ -6,21 +6,23 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"lumehub/internal/model"
 )
 
-func sanitizeLinkStem(raw string) (string, error) {
+func sanitizeLinkStem(raw, fileExt string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if strings.ContainsAny(raw, "/\\") || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
 		return "", os.ErrInvalid
 	}
-	if strings.Contains(raw, "/") || strings.Contains(raw, "\\") || strings.Contains(raw, "..") {
-		return "", os.ErrInvalid
+	// linkName may include the underlying file's extension. Only remove that
+	// one transport suffix, preserving every dot in the public alias.
+	stem := raw
+	if ext := filepath.Ext(raw); strings.EqualFold(ext, fileExt) {
+		stem = strings.TrimSuffix(raw, ext)
 	}
-	base := filepath.Base(raw)
-	stem := strings.TrimSuffix(base, filepath.Ext(base))
-	if stem == "" || stem == "." {
+	if stem == "" || stem == "." || stem == ".." {
 		return "", os.ErrInvalid
 	}
 	return stem, nil
@@ -37,22 +39,6 @@ func composeLinkName(stem, ext string) string {
 		ext = "." + ext
 	}
 	return stem + ext
-}
-
-func sanitizeItemLinkName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", nil
-	}
-	stem, err := sanitizeLinkStem(name)
-	if err != nil {
-		return "", err
-	}
-	ext := filepath.Ext(filepath.Base(name))
-	if ext == "" {
-		ext = ".jpg"
-	}
-	return composeLinkName(stem, ext), nil
 }
 
 func itemResourcePaths(resourceDir string, it model.Item) []string {
@@ -77,6 +63,13 @@ func editedRelForItem(itemID, uploadName string) string {
 		ext = ".jpg"
 	}
 	return filepath.ToSlash(filepath.Join("edited", itemID+ext))
+}
+
+func removeSupersededThumbnail(resourceDir, previous, current string) {
+	rel := filepath.Clean(filepath.FromSlash(previous))
+	if strings.HasPrefix(filepath.ToSlash(rel), "thumb/") && rel != filepath.Clean(filepath.FromSlash(current)) {
+		_ = os.Remove(filepath.Join(resourceDir, rel))
+	}
 }
 
 func (s *Store) regenerateItemThumbnail(resourceDir string, sourceRel string, item *model.Item) error {
@@ -262,10 +255,8 @@ func (s *Store) PatchCategoryItem(folderKey, itemID string, in PatchCategoryItem
 		if err := s.regenerateItemThumbnail(resourceDir, item.Filename, &item); err != nil {
 			return model.Item{}, err
 		}
-		if oldThumb != "" && oldThumb != item.Thumbnail {
-			_ = os.Remove(filepath.Join(resourceDir, filepath.FromSlash(oldThumb)))
-		}
-		item.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		removeSupersededThumbnail(resourceDir, oldThumb, item.Thumbnail)
+		item.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		items[idx] = item
 		if err := s.writeItemsUnlocked(folderKey, items); err != nil {
 			return model.Item{}, err
@@ -274,35 +265,44 @@ func (s *Store) PatchCategoryItem(folderKey, itemID string, in PatchCategoryItem
 	}
 
 	if in.SetLinkName {
-		stem, err := sanitizeLinkStem(in.LinkName)
-		if err != nil {
-			return model.Item{}, err
-		}
 		ext := filepath.Ext(filepath.Base(item.Filename))
 		if ext == "" {
 			ext = ".jpg"
 		}
+		stem, err := sanitizeLinkStem(in.LinkName, ext)
+		if err != nil {
+			return model.Item{}, err
+		}
 		ln := composeLinkName(stem, ext)
-		stemLower := strings.ToLower(stem)
+		// Both the canonical alias and the legacy filename form are routable.
+		conflicts := func(name string) bool {
+			return strings.EqualFold(name, stem) || strings.EqualFold(name, ln)
+		}
+		if conflicts("system") {
+			return model.Item{}, os.ErrExist
+		}
 		for _, maj := range doc.Categories {
 			for _, sub := range maj.Subcategories {
 				otherFK := strings.TrimSpace(sub.FolderKey)
 				if otherFK == "" {
 					continue
 				}
+				if conflicts(otherFK) {
+					return model.Item{}, os.ErrExist
+				}
 				others, err := s.readItemsUnlocked(otherFK)
 				if err != nil {
-					continue
+					return model.Item{}, err
 				}
 				for _, other := range others {
 					if other.ID == itemID && otherFK == folderKey {
 						continue
 					}
-					otherStem := strings.ToLower(linkStemFromName(other.LinkName))
-					if otherStem == "" {
-						otherStem = strings.ToLower(linkStemFromName(filepath.Base(other.Filename)))
+					name := strings.TrimSpace(other.LinkName)
+					if name == "" {
+						name = filepath.Base(other.Filename)
 					}
-					if otherStem == stemLower {
+					if conflicts(name) || conflicts(linkStemFromName(name)) {
 						return model.Item{}, os.ErrExist
 					}
 				}
@@ -397,12 +397,10 @@ func (s *Store) PatchCategoryItem(folderKey, itemID string, in PatchCategoryItem
 		if err := s.regenerateItemThumbnail(resourceDir, dstRel, &item); err != nil {
 			return model.Item{}, err
 		}
-		if oldThumb != "" && oldThumb != item.Thumbnail {
-			_ = os.Remove(filepath.Join(resourceDir, filepath.FromSlash(oldThumb)))
-		}
+		removeSupersededThumbnail(resourceDir, oldThumb, item.Thumbnail)
 	}
 
-	item.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	item.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	items[idx] = item
 	if err := s.writeItemsUnlocked(folderKey, items); err != nil {
 		return model.Item{}, err

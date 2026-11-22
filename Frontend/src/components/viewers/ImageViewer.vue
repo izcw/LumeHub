@@ -26,7 +26,6 @@
               draggable="false"
               alt=""
               @load="onSlideImgLoad"
-              @error="onSlideImgError"
             />
           </div>
           <div class="viewer-slide__cell">
@@ -39,7 +38,6 @@
               draggable="false"
               alt=""
               @load="onSlideImgLoad"
-              @error="onSlideImgError"
             />
           </div>
         </div>
@@ -117,7 +115,6 @@ import ViewerChrome from './shared/ViewerChrome.vue'
 import ViewerLoading from './shared/ViewerLoading.vue'
 import { useViewerEdgeNav } from './shared/useViewerEdgeNav'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
-import { warmAdjacentViewerImages, warmViewerImage, getWarmViewerPromise, getViewerNaturalSize } from '@/utils/viewerImageWarm'
 
 const props = defineProps<{
   visible: boolean
@@ -291,11 +288,6 @@ function rectForSrc(src: string, el: HTMLImageElement | null = null) {
   const vw = window.innerWidth
   const vh = window.innerHeight
 
-  const shared = src ? getViewerNaturalSize(src) : undefined
-  if (shared) {
-    return computeContainRect(shared.w, shared.h, vw, vh)
-  }
-
   if (src && naturalSizeCache.has(src)) {
     const cached = naturalSizeCache.get(src)!
     return computeContainRect(cached.w, cached.h, vw, vh)
@@ -418,7 +410,7 @@ function getSlideCellImg(cell: 'left' | 'right'): HTMLImageElement | null {
 async function waitSlideImgPaintReady(src: string, cell: 'left' | 'right', maxMs = 420) {
   await nextTick()
   const img = getSlideCellImg(cell)
-  if (!img || !viewerSrcMatches(img.currentSrc || img.src, src)) return
+  if (!img || !viewerSrcMatches(img.src, src)) return
 
   await waitForNaturalSize(img, maxMs)
   if (typeof img.decode === 'function') {
@@ -711,40 +703,16 @@ async function playSlideTransition(oldSrc: string, newSrc: string, direction: 'l
   const vw = window.innerWidth
   slideTrackOffset.value = goingNext ? 0 : -vw
 
-  warmViewerImage(oldSrc)
-  warmViewerImage(newSrc)
-
-  slideLoadPending = 2
-  const imgsReady =
-    getWarmViewerPromise(oldSrc) !== undefined && getWarmViewerPromise(newSrc) !== undefined
-  loadingVisible.value = !imgsReady
-
   await nextTick()
   if (!slideMode.value) slideActive.value = true
   await nextFrame()
-
-  const imgs = slideTrackRef.value?.querySelectorAll('img')
-  if (imgs) {
-    imgs.forEach((img) => {
-      if (img.naturalWidth > 0) {
-        for (const src of [slideLeftSrc.value, slideRightSrc.value]) {
-          if (src && viewerSrcMatches(img.currentSrc || img.src, src)) {
-            rememberNaturalSize(src, img.naturalWidth, img.naturalHeight)
-          }
-        }
-      }
-      if (img.complete && img.naturalWidth > 0) slideLoadPending--
-    })
-    if (slideLoadPending <= 0) {
-      slideLoadPending = 0
-      loadingVisible.value = false
-    }
-  }
-
   void slideTrackRef.value?.offsetWidth
 
   const incomingCell = goingNext ? 'right' : 'left'
+  loadingVisible.value = !getSlideCellImg(incomingCell)?.complete
   await waitSlideImgPaintReady(newSrc, incomingCell)
+  if (transitionGen !== slideTransitionGeneration) return
+  loadingVisible.value = false
 
   slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
   await nextFrame()
@@ -761,7 +729,6 @@ async function switchTo(newIndex: number, direction: 'left' | 'right') {
   const oldIndex = currentIndex.value
   const oldSrc = props.images[oldIndex] ?? ''
   const newSrc = props.images[newIndex] ?? ''
-  warmAdjacentViewerImages(props.images, newIndex)
   currentIndex.value = newIndex
   await playSlideTransition(oldSrc, newSrc, direction)
 }
@@ -806,7 +773,6 @@ function onImageError() {
   if (!slideActive.value) loadingVisible.value = false
 }
 
-let slideLoadPending = 0
 function onSlideImgLoad(event: Event) {
   const img = event.target as HTMLImageElement
   if (img.naturalWidth > 0) {
@@ -816,12 +782,6 @@ function onSlideImgLoad(event: Event) {
       }
     }
   }
-  slideLoadPending = Math.max(0, slideLoadPending - 1)
-  if (slideLoadPending <= 0) loadingVisible.value = false
-}
-function onSlideImgError() {
-  slideLoadPending = Math.max(0, slideLoadPending - 1)
-  if (slideLoadPending <= 0) loadingVisible.value = false
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -891,7 +851,6 @@ watch(
 
       const idx = Math.max(0, Math.min(props.initialIndex ?? 0, props.images.length - 1))
       currentIndex.value = idx
-      warmAdjacentViewerImages(props.images, idx)
 
       loadingVisible.value = true
       chromeVisible.value = false
@@ -912,7 +871,6 @@ watch(
       await nextTick()
       maskVisible.value = true
       chromeVisible.value = true
-      warmTouchPeekImages()
 
       const validFrom =
         savedFromRect &&
@@ -1030,26 +988,6 @@ function cleanupTouchDragListeners() {
   }
 }
 
-function resolvePeekSrc(mode: 'next' | 'prev'): string {
-  if (mode === 'next') {
-    const inArray = props.images[currentIndex.value + 1]?.trim()
-    if (inArray) return inArray
-    return props.adjacentNextSrc?.trim() ?? ''
-  }
-  const inArray = props.images[currentIndex.value - 1]?.trim()
-  if (inArray) return inArray
-  return props.adjacentPrevSrc?.trim() ?? ''
-}
-
-function warmTouchPeekImages() {
-  const cur = props.images[currentIndex.value]?.trim()
-  if (cur) warmViewerImage(cur)
-  const prev = resolvePeekSrc('prev')
-  const next = resolvePeekSrc('next')
-  if (prev) warmViewerImage(prev)
-  if (next) warmViewerImage(next)
-}
-
 function getTrackedTouch(event: TouchEvent) {
   const list = event.touches.length > 0 ? event.touches : event.changedTouches
   if (activeTouchId == null) return list[0] ?? null
@@ -1058,10 +996,6 @@ function getTrackedTouch(event: TouchEvent) {
     if (touch && touch.identifier === activeTouchId) return touch
   }
   return null
-}
-
-function touchHasAdjacentImage(mode: 'next' | 'prev') {
-  return Boolean(resolvePeekSrc(mode))
 }
 
 function hasLocalAdjacentImage(mode: 'next' | 'prev') {
@@ -1092,7 +1026,7 @@ function touchCanCommit(mode: 'next' | 'prev') {
 function beginTouchDrag(mode: 'next' | 'prev') {
   const vw = window.innerWidth
   const currentSrc = props.images[currentIndex.value] ?? ''
-  const peek = resolvePeekSrc(mode)
+  const peek = (mode === 'next' ? props.adjacentNextSrc : props.adjacentPrevSrc) ?? ''
   touchDragMode = mode
   stopLivePlayback()
   flyDisplaySrcOverride.value = null
@@ -1107,8 +1041,6 @@ function beginTouchDrag(mode: 'next' | 'prev') {
     slideTrackOffset.value = -vw
   }
 
-  if (peek) warmViewerImage(peek)
-
   slideTrackTransition.value = 'none'
   slideActive.value = true
   loadingVisible.value = false
@@ -1118,12 +1050,11 @@ function beginTouchDrag(mode: 'next' | 'prev') {
 function applyTouchDragOffset(dx: number) {
   if (!touchDragMode) return
   const vw = window.innerWidth
-  const hasAdjacent = touchHasAdjacentImage(touchDragMode)
   const canCommit = touchCanCommit(touchDragMode)
 
   if (touchDragMode === 'next') {
     let offset = dx
-    if (hasAdjacent || canCommit) {
+    if (canCommit) {
       offset = Math.max(-vw, Math.min(0, dx))
     } else {
       offset = Math.max(-vw * 0.28, Math.min(0, dx * TOUCH_RUBBER_BAND))
@@ -1133,7 +1064,7 @@ function applyTouchDragOffset(dx: number) {
   }
 
   let offset = -vw + dx
-  if (hasAdjacent || canCommit) {
+  if (canCommit) {
     offset = Math.max(-vw, Math.min(0, offset))
   } else {
     offset = Math.min(0, Math.max(-vw, -vw + dx * TOUCH_RUBBER_BAND))
@@ -1154,21 +1085,18 @@ function snapBackTouchDrag(targetOffset: number) {
   })
 }
 
-function finalizeTouchDragSwitch(newSrc: string) {
+async function finalizeTouchDragSwitch(newSrc: string) {
   touchDragging = false
   touchDragMode = null
-  const vw = window.innerWidth
-  if (Math.abs(slideTrackOffset.value + vw) < 2) {
-    void settleSlideAfterNext(newSrc).then(() => {
-      slideActive.value = true
-      slideMode.value = true
-      loadingVisible.value = false
-      switching = false
-      flyDisplaySrcOverride.value = null
-    })
-    return
-  }
-  finalizeSlideNav(newSrc)
+  const gen = ++slideTransitionGeneration
+  // Keep the thumbnail visible while the selected full image decodes offscreen.
+  const cell = Math.abs(slideTrackOffset.value + window.innerWidth) < 2 ? 'left' : 'right'
+  if (cell === 'left') slideLeftSrc.value = newSrc
+  else slideRightSrc.value = newSrc
+  await nextTick()
+  loadingVisible.value = !getSlideCellImg(cell)?.complete
+  await waitSlideImgPaintReady(newSrc, cell)
+  if (gen === slideTransitionGeneration) finalizeSlideNav(newSrc)
 }
 
 function completeTouchDrag(dx: number) {
@@ -1186,7 +1114,6 @@ function completeTouchDrag(dx: number) {
       void waitSlideTrackTransitionEnd(SLIDE_MS + 80).then(() => {
         if (hasLocalAdjacentImage('next')) {
           const newIndex = currentIndex.value + 1
-          warmAdjacentViewerImages(props.images, newIndex)
           currentIndex.value = newIndex
           finalizeTouchDragSwitch(props.images[newIndex] ?? '')
         } else {
@@ -1206,7 +1133,6 @@ function completeTouchDrag(dx: number) {
     void waitSlideTrackTransitionEnd(SLIDE_MS + 80).then(() => {
       if (hasLocalAdjacentImage('prev')) {
         const newIndex = currentIndex.value - 1
-        warmAdjacentViewerImages(props.images, newIndex)
         currentIndex.value = newIndex
         finalizeTouchDragSwitch(props.images[newIndex] ?? '')
       } else {
@@ -1297,6 +1223,10 @@ function onDocumentTouchEnd(event: TouchEvent) {
   activeTouchId = null
   touchAxisLocked = null
 
+  if (event.type === 'touchcancel') {
+    if (touchDragging) snapBackTouchDrag(touchDragMode === 'prev' ? -window.innerWidth : 0)
+    return
+  }
   if (touchDragging) {
     completeTouchDrag(dx)
     return
@@ -1308,6 +1238,7 @@ function onDocumentTouchEnd(event: TouchEvent) {
 }
 
 function stopLivePlayback() {
+  if (!livePlaying.value) return
   livePlaying.value = false
   const video = liveVideoRef.value
   if (video) {
@@ -1352,17 +1283,7 @@ function onViewerStageClick(event: MouseEvent) {
   void playLivePlayback()
 }
 
-watch(currentIndex, () => {
-  stopLivePlayback()
-  warmTouchPeekImages()
-})
-
-watch(
-  () => [props.adjacentPrevSrc, props.adjacentNextSrc, internalVisible.value] as const,
-  ([, , open]) => {
-    if (open) warmTouchPeekImages()
-  },
-)
+watch(currentIndex, stopLivePlayback)
 
 watch(
   () => props.images[0] ?? '',

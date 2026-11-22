@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"lumehub/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -74,7 +75,7 @@ func TestResourceDirGlobalShortLinkPolicies(t *testing.T) {
 			writePolicyFixture(t, dir, "lab", stem, categoriesJSON)
 
 			st := store.New(dir)
-			mgr := New(st, "admin-pass")
+			mgr := New(config.DuoYu{})
 			handler := ResourceDir(mgr, st, http.Dir(filepath.Join(dir, "resource")))
 
 			rec := httptest.NewRecorder()

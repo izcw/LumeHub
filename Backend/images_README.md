@@ -13,7 +13,7 @@
 ```text
 Backend/data/
   categories.json
-  accounts.json
+  accounts.json          # 仅旧站点可能存在，用于兼容头像配置
   storage.json
   trash.json
   resource/

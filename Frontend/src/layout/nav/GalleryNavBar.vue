@@ -223,9 +223,9 @@ const itemSortStore = useGalleryItemSortStore()
 const { overrides: itemSortOverrides, serverDefaults: itemSortServerDefaults } =
   storeToRefs(itemSortStore)
 
-const { authenticated, authConfigured } = storeToRefs(authStore)
+const { canEditGallery } = storeToRefs(authStore)
 const { enabled: dragSortEditEnabled } = storeToRefs(dragSortEditStore)
-const showGalleryNavCustomize = computed(() => authConfigured.value && authenticated.value)
+const showGalleryNavCustomize = computed(() => canEditGallery.value)
 const galleryNavEditEnabled = computed(() => showGalleryNavCustomize.value && dragSortEditEnabled.value)
 const hasActiveSearch = computed(
   () =>

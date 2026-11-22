@@ -29,7 +29,7 @@ func NewMux() *http.ServeMux {
 	} else if n > 0 {
 		log.Printf("trash: purged %d expired item(s)", n)
 	}
-	authMgr := auth.New(st, config.AuthPassword())
+	authMgr := auth.New(config.DuoYuFromEnv())
 	h := api.NewHandler(st, authMgr, log.Default())
 
 	mux := http.NewServeMux()

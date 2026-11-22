@@ -109,10 +109,13 @@ export type ApiAccountPublic = {
 }
 
 export type ApiAuthStatus = {
+  user?: ApiAccountPublic | null
+  loginProvider?: 'duoyu'
+  accountCenter?: string
+  expiresInMs?: number
+  recheckInMs?: number
   authenticated: boolean
   authConfigured?: boolean
-  /** 是否使用 accounts.json 多账号（需邮箱登录） */
-  useAccounts?: boolean
   /** 未登录头像 URL（来自 accounts.json） */
   guestAvatarUrl?: string
   /** 已登录且无头像时的占位图 URL（来自 accounts.json） */

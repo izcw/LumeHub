@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"lumehub/internal/auth"
+	"lumehub/internal/config"
 	"lumehub/internal/model"
 	"lumehub/internal/ordering"
 	"lumehub/internal/store"
@@ -138,7 +139,7 @@ func itemShortURLPath(it model.Item) string {
 	if stem == "" {
 		return ""
 	}
-	return "/resource/" + stem
+	return "/resource/" + url.PathEscape(stem)
 }
 
 func resourceBasePath(major model.Category, folderKey string) string {
@@ -152,7 +153,8 @@ func resourceBasePath(major model.Category, folderKey string) string {
 type Handler struct {
 	store *store.Store
 	auth  *auth.Manager
-	qr    *qrLoginState
+
+	duoyu duoYuLogin
 	log   *log.Logger
 }
 
@@ -163,7 +165,8 @@ func NewHandler(s *store.Store, am *auth.Manager, lg *log.Logger) *Handler {
 	return &Handler{
 		store: s,
 		auth:  am,
-		qr:    newQRLoginState(),
+
+		duoyu: duoYuLogin{flows: make(map[string]duoYuFlow)},
 		log:   lg,
 	}
 }
@@ -183,26 +186,13 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/categories/major", h.handleCategoriesDeleteMajor)
 	mux.HandleFunc("DELETE /api/categories/sub", h.handleCategoriesDeleteSub)
 	mux.HandleFunc("/api/category/", h.handleCategoryPath)
-	mux.HandleFunc("/api/auth/login", h.handleAuthLogin)
 	mux.HandleFunc("/api/auth/logout", h.handleAuthLogout)
 	mux.HandleFunc("/api/auth/status", h.handleAuthStatus)
-	mux.HandleFunc("POST /api/auth/passkey/register/options", h.handlePasskeyRegisterOptions)
-	mux.HandleFunc("POST /api/auth/passkey/register/verify", h.handlePasskeyRegisterVerify)
-	mux.HandleFunc("GET /api/auth/passkey/list", h.handlePasskeyList)
-	mux.HandleFunc("POST /api/auth/qr/session", h.handleAuthQRSessionCreate)
-	mux.HandleFunc("GET /api/auth/qr/session/", h.handleAuthQRSessionPoll)
-	mux.HandleFunc("GET /auth/qr/approve", h.handleAuthQRApprovePage)
-	mux.HandleFunc("POST /api/auth/qr/passkey/options", h.handleAuthQRPasskeyOptions)
-	mux.HandleFunc("POST /api/auth/qr/passkey/verify", h.handleAuthQRPasskeyVerify)
 	mux.HandleFunc("GET /api/auth/me", h.handleAuthMeGet)
-	mux.HandleFunc("PATCH /api/auth/me", h.handleAuthMePatch)
-	mux.HandleFunc("POST /api/auth/me/avatar", h.handleAuthMeAvatarPost)
-	mux.HandleFunc("DELETE /api/auth/me/avatar", h.handleAuthMeAvatarDelete)
-	mux.HandleFunc("GET /api/auth/accounts", h.handleAuthAccountsList)
-	mux.HandleFunc("POST /api/auth/accounts", h.handleAuthAccountsCreate)
-	mux.HandleFunc("PATCH /api/auth/accounts/", h.handleAuthAccountsPatch)
-	mux.HandleFunc("DELETE /api/auth/accounts/", h.handleAuthAccountsDelete)
-	mux.HandleFunc("GET /api/avatar/", h.handleAvatarGet)
+	mux.HandleFunc("POST /api/auth/duoyu/start", h.startDuoYu)
+	mux.HandleFunc("GET "+config.DuoYuCallback, h.finishDuoYu)
+	mux.HandleFunc("/api/", http.NotFound)
+	mux.HandleFunc("/auth/", http.NotFound)
 	mux.HandleFunc("GET /api/storage", h.handleStorageGet)
 	mux.HandleFunc("PATCH /api/storage", h.handleStoragePatch)
 	mux.HandleFunc("POST /api/storage/recalculate", h.handleStorageRecalculate)
@@ -262,6 +252,13 @@ func (h *Handler) handleCategoryPath(w http.ResponseWriter, r *http.Request) {
 		h.getCategory(w, r, folderKey)
 		return
 	}
+	// Reading a gallery and submitting its view password are available to viewers.
+	viewUnlock := len(parts) == 2 && parts[1] == "view-unlock" && r.Method == http.MethodPost
+	if !viewUnlock {
+		if _, ok := h.requirePermission(w, r, "manage_layout"); !ok {
+			return
+		}
+	}
 	if len(parts) == 2 && parts[1] == "layout" && r.Method == http.MethodPatch {
 		h.patchLayout(w, r, folderKey)
 		return
@@ -315,7 +312,7 @@ func (h *Handler) getCategory(w http.ResponseWriter, r *http.Request, folderKey 
 		http.NotFound(w, r)
 		return
 	}
-	if h.auth.Configured() && model.FolderRequiresLogin(maj, sub) && !h.auth.Valid(r) {
+	if model.FolderRequiresLogin(maj, sub) && !h.auth.Valid(r) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "forbidden", "requiresAuth": true})
@@ -381,7 +378,7 @@ func (h *Handler) unlockCategoryView(w http.ResponseWriter, r *http.Request, fol
 		http.NotFound(w, r)
 		return
 	}
-	if h.auth.Configured() && model.FolderRequiresLogin(maj, sub) && !h.auth.Valid(r) {
+	if model.FolderRequiresLogin(maj, sub) && !h.auth.Valid(r) {
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "forbidden", "requiresAuth": true})
 		return
@@ -433,10 +430,6 @@ func (h *Handler) unlockCategoryView(w http.ResponseWriter, r *http.Request, fol
 }
 
 func (h *Handler) patchLayout(w http.ResponseWriter, r *http.Request, folderKey string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "bad body", http.StatusBadRequest)
@@ -474,10 +467,6 @@ func (h *Handler) patchLayout(w http.ResponseWriter, r *http.Request, folderKey 
 }
 
 func (h *Handler) patchItemOrder(w http.ResponseWriter, r *http.Request, folderKey string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "bad body", http.StatusBadRequest)
@@ -501,10 +490,6 @@ func (h *Handler) patchItemOrder(w http.ResponseWriter, r *http.Request, folderK
 }
 
 func (h *Handler) deleteCategoryItem(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if err := h.store.DeleteCategoryItem(folderKey, itemID); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
@@ -522,10 +507,6 @@ func (h *Handler) deleteCategoryItem(w http.ResponseWriter, r *http.Request, fol
 }
 
 func (h *Handler) transferCategoryItem(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "failed to read body", http.StatusBadRequest)
@@ -562,10 +543,6 @@ func (h *Handler) transferCategoryItem(w http.ResponseWriter, r *http.Request, f
 }
 
 func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
@@ -778,10 +755,6 @@ func (h *Handler) itemDTOForUploadedAsset(folderKey string, item model.Item) mod
 }
 
 func (h *Handler) uploadCategoryItem(w http.ResponseWriter, r *http.Request, folderKey string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
@@ -823,10 +796,6 @@ func (h *Handler) uploadCategoryItem(w http.ResponseWriter, r *http.Request, fol
 }
 
 func (h *Handler) uploadItemThumbnail(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
@@ -869,10 +838,6 @@ func (h *Handler) uploadItemThumbnail(w http.ResponseWriter, r *http.Request, fo
 }
 
 func (h *Handler) attachItemCompanion(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
@@ -940,10 +905,6 @@ type uploadSessionCreateBody struct {
 }
 
 func (h *Handler) uploadSessionCreate(w http.ResponseWriter, r *http.Request, folderKey string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
@@ -984,10 +945,6 @@ func (h *Handler) uploadSessionCreate(w http.ResponseWriter, r *http.Request, fo
 }
 
 func (h *Handler) uploadSessionStatus(w http.ResponseWriter, r *http.Request, folderKey, sessionID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	st, err := h.store.UploadSessionGetStatus(sessionID, folderKey)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1003,10 +960,6 @@ func (h *Handler) uploadSessionStatus(w http.ResponseWriter, r *http.Request, fo
 }
 
 func (h *Handler) uploadSessionDelete(w http.ResponseWriter, r *http.Request, folderKey, sessionID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if err := h.store.DeleteUploadSession(sessionID, folderKey); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
@@ -1020,10 +973,6 @@ func (h *Handler) uploadSessionDelete(w http.ResponseWriter, r *http.Request, fo
 }
 
 func (h *Handler) uploadSessionChunkPut(w http.ResponseWriter, r *http.Request, folderKey, sessionID string, index int) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	const maxChunk = (16 << 20) + (64 << 10)
 	body := http.MaxBytesReader(w, r.Body, maxChunk)
 	if err := h.store.WriteUploadChunk(sessionID, folderKey, index, body); err != nil {
@@ -1047,10 +996,6 @@ type uploadSessionCompleteBody struct {
 }
 
 func (h *Handler) uploadSessionComplete(w http.ResponseWriter, r *http.Request, folderKey, sessionID string) {
-	if h.auth.Configured() && !h.auth.Valid(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	var opt uploadSessionCompleteBody
 	if r.ContentLength > 0 {
 		_ = json.NewDecoder(r.Body).Decode(&opt)
@@ -1081,84 +1026,6 @@ func (h *Handler) uploadSessionComplete(w http.ResponseWriter, r *http.Request, 
 	}{ItemDTO: dto, Sha256: sum})
 }
 
-type loginBody struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-}
-
-func (h *Handler) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if !h.auth.Configured() {
-		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "authConfigured": false})
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<14))
-	if err != nil {
-		http.Error(w, "bad body", http.StatusBadRequest)
-		return
-	}
-	var req loginBody
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	doc, _ := h.store.ReadAccounts()
-	useAccounts := doc != nil && len(doc.Accounts) > 0
-	if useAccounts && strings.TrimSpace(req.Email) == "" {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": false, "error": "请输入邮箱"})
-		return
-	}
-	emailKey := auth.NormalizeLoginEmail(req.Email)
-	if useAccounts {
-		if blocked, msg := h.auth.CheckLoginLockout(emailKey); blocked {
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": false, "error": msg})
-			return
-		}
-	}
-	userID, ok := h.auth.TryLogin(req.Email, req.Password)
-	if !ok {
-		if useAccounts {
-			if blocked, msg := h.auth.RecordLoginFailure(emailKey); blocked {
-				w.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": false, "error": msg})
-				return
-			}
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": false, "error": "邮箱或密码错误"})
-		return
-	}
-	if useAccounts {
-		h.auth.RecordLoginSuccess(emailKey)
-	}
-	token, exp := h.auth.CreateSession(userID)
-	h.auth.SetSessionCookie(w, token, exp)
-
-	var pub model.AccountPublic
-	if userID == "legacy" {
-		pub = auth.LegacyMeUser()
-	} else if acc, err := h.store.GetAccountByID(userID); err == nil {
-		pub = model.ToAccountPublic(*acc)
-		h.fillDefaultAvatar(&pub, acc)
-	} else {
-		pub = model.AccountPublic{ID: userID, Username: userID, Email: userID, DisplayName: userID}
-	}
-
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"authenticated":  true,
-		"authConfigured": true,
-		"token":          token,
-		"expiresAt":      exp.UTC().Format(time.RFC3339),
-		"user":           pub,
-	})
-}
-
 func (h *Handler) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1172,30 +1039,26 @@ func (h *Handler) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	cfg := h.auth.Configured()
-	if !cfg {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authenticated":  false,
-			"authConfigured": false,
-			"useAccounts":    false,
-		})
-		return
-	}
-	doc, err := h.store.ReadAccounts()
-	if err != nil || doc == nil {
-		doc = &model.AccountsDoc{}
-	}
-	useAccounts := len(doc.Accounts) > 0
-	ok := h.auth.Valid(r)
+	doc, _ := h.store.ReadAvatarDefaults()
+	user, expiry, nextCheck := h.auth.DuoYuSession(r)
 	out := map[string]any{
-		"authenticated":  ok,
-		"authConfigured": true,
-		"useAccounts":    useAccounts,
+		"authenticated":  user != nil,
+		"user":           user,
+		"authConfigured": h.auth.DuoYu.Ready(),
+		"loginProvider":  "duoyu",
+	}
+	if user != nil {
+		out["expiresInMs"] = time.Until(expiry).Milliseconds()
+		out["recheckInMs"] = max(0, time.Until(nextCheck).Milliseconds())
+	}
+	if h.auth.DuoYu.Ready() {
+		out["accountCenter"] = h.auth.DuoYu.Issuer + "/#/account/profile"
 	}
 	if g := strings.TrimSpace(doc.GuestAvatarURL); g != "" {
 		out["guestAvatarUrl"] = g
@@ -1207,481 +1070,27 @@ func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleAuthMeGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if !h.auth.Configured() {
-		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": false, "authConfigured": false, "user": nil})
-		return
-	}
-	uid, ok := h.auth.SessionUserID(r)
-	if !ok {
-		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": false, "authConfigured": true, "user": nil})
-		return
-	}
-	var pub model.AccountPublic
-	if uid == "legacy" {
-		pub = auth.LegacyMeUser()
-	} else if acc, err := h.store.GetAccountByID(uid); err == nil {
-		pub = model.ToAccountPublic(*acc)
-		h.fillDefaultAvatar(&pub, acc)
-	} else {
-		pub = model.AccountPublic{ID: uid, Username: uid, Email: uid, DisplayName: uid}
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "authConfigured": true, "user": pub})
-}
-
-type patchMeBody struct {
-	DisplayName     *string `json:"displayName"`
-	Avatar          *string `json:"avatar"`
-	Email           *string `json:"email"`
-	NewPassword     *string `json:"newPassword"`
-	CurrentPassword string  `json:"currentPassword"`
-}
-
-func (h *Handler) handleAuthMePatch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPatch {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if !h.auth.Configured() {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	uid, ok := h.auth.SessionUserID(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if uid == "legacy" {
-		http.Error(w, "legacy session cannot edit profile", http.StatusForbidden)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<14))
-	if err != nil {
-		http.Error(w, "bad body", http.StatusBadRequest)
-		return
-	}
-	var req patchMeBody
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	before, _ := h.store.GetAccountByID(uid)
-	updated, err := h.store.PatchAccountMe(uid, strings.TrimSpace(req.CurrentPassword), req.DisplayName, req.Avatar, req.Email, req.NewPassword)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		switch {
-		case errors.Is(err, store.ErrPatchMeCurrentPasswordRequired):
-			http.Error(w, "修改登录邮箱或密码需要填写当前密码", http.StatusBadRequest)
-		case errors.Is(err, store.ErrPatchMeWrongCurrentPassword):
-			http.Error(w, "当前密码不正确", http.StatusUnauthorized)
-		case errors.Is(err, store.ErrPatchMeEmailTaken):
-			http.Error(w, "该邮箱已被占用", http.StatusConflict)
-		case errors.Is(err, store.ErrPatchMeEmailEmpty):
-			http.Error(w, "邮箱不能为空", http.StatusBadRequest)
-		case errors.Is(err, store.ErrPatchMePasswordTooShort):
-			http.Error(w, "新密码至少 6 位", http.StatusBadRequest)
-		default:
-			http.Error(w, "failed to save", http.StatusInternalServerError)
-		}
-		return
-	}
-	emailChanged := false
-	if req.Email != nil && before != nil {
-		prevEmail := strings.TrimSpace(before.Email)
-		if prevEmail == "" {
-			prevEmail = strings.TrimSpace(before.Username)
-		}
-		emailChanged = !strings.EqualFold(strings.TrimSpace(*req.Email), prevEmail)
-	}
-	passwordChanged := req.NewPassword != nil && strings.TrimSpace(*req.NewPassword) != ""
-	if emailChanged || passwordChanged {
-		h.auth.InvalidateUserSessions(uid)
-	}
-	if passwordChanged {
-		if before != nil {
-			h.auth.ClearLoginLockout(accountLoginEmail(before))
-		}
-		h.auth.ClearLoginLockout(accountLoginEmail(updated))
-	}
-	pub := model.ToAccountPublic(*updated)
-	h.fillDefaultAvatar(&pub, updated)
-	_ = json.NewEncoder(w).Encode(pub)
-}
-
-func (h *Handler) handleAuthMeAvatarPost(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if !h.auth.Configured() {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	uid, ok := h.auth.SessionUserID(r)
-	if !ok || uid == "legacy" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if err := r.ParseMultipartForm(avatarMaxBytes + (1 << 20)); err != nil {
-		http.Error(w, "invalid multipart form", http.StatusBadRequest)
-		return
-	}
-	file, header, err := r.FormFile("file")
-	if err != nil {
-		http.Error(w, "file is required", http.StatusBadRequest)
-		return
-	}
-	defer file.Close()
-	size := int64(0)
-	if header != nil {
-		size = header.Size
-	}
-	updated, err := h.store.SaveAccountAvatar(uid, file, header.Filename, size)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		switch {
-		case errors.Is(err, store.ErrAvatarUnsupportedType):
-			http.Error(w, "仅支持 PNG、JPG、WEBP 格式头像", http.StatusBadRequest)
-		case errors.Is(err, store.ErrAvatarTooLarge):
-			http.Error(w, "头像不能超过 10MB", http.StatusBadRequest)
-		default:
-			h.log.Printf("avatar upload %s: %v", uid, err)
-			http.Error(w, "failed to save avatar", http.StatusInternalServerError)
-		}
-		return
-	}
-	pub := model.ToAccountPublic(*updated)
-	h.fillDefaultAvatar(&pub, updated)
-	_ = json.NewEncoder(w).Encode(pub)
-}
-
-func (h *Handler) handleAuthMeAvatarDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if !h.auth.Configured() {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	uid, ok := h.auth.SessionUserID(r)
-	if !ok || uid == "legacy" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	updated, err := h.store.ClearAccountAvatar(uid)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		h.log.Printf("avatar delete %s: %v", uid, err)
-		http.Error(w, "failed to remove avatar", http.StatusInternalServerError)
-		return
-	}
-	pub := model.ToAccountPublic(*updated)
-	h.fillDefaultAvatar(&pub, updated)
-	_ = json.NewEncoder(w).Encode(pub)
-}
-
-const avatarMaxBytes = 10 << 20
-
-func accountLoginEmail(acc *model.Account) string {
-	if acc == nil {
-		return ""
-	}
-	email := strings.TrimSpace(acc.Email)
-	if email == "" {
-		email = strings.TrimSpace(acc.Username)
-	}
-	return email
-}
-
-func (h *Handler) fillDefaultAvatar(pub *model.AccountPublic, acc *model.Account) {
-	if strings.TrimSpace(pub.Avatar) != "" {
-		return
-	}
-	if _, ok := h.store.AccountAvatarFilePath(*acc); ok {
-		pub.Avatar = "/api/avatar/" + acc.ID
-	}
+	user, _, _ := h.auth.DuoYuSession(r)
+	_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": user != nil, "authConfigured": h.auth.DuoYu.Ready(), "user": user})
 }
 
 func (h *Handler) requirePermission(w http.ResponseWriter, r *http.Request, perm string) (*model.Account, bool) {
-	if !h.auth.Configured() || !h.auth.Valid(r) {
+	user, _, _ := h.auth.DuoYuSession(r)
+	if user == nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return nil, false
 	}
-	uid, ok := h.auth.SessionUserID(r)
-	if !ok || uid == "legacy" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return nil, false
-	}
-	acc, err := h.store.GetAccountByID(uid)
-	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return nil, false
-	}
-	if !slices.Contains(acc.Permissions, perm) {
+	if !slices.Contains(user.Permissions, perm) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return nil, false
 	}
-	return acc, true
-}
-
-func (h *Handler) handleAvatarGet(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !h.auth.Configured() || !h.auth.ValidForResource(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/avatar/"), "/")
-	if id == "" {
-		http.NotFound(w, r)
-		return
-	}
-	acc, err := h.store.GetAccountByID(id)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	p, ok := h.store.AccountAvatarFilePath(*acc)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	switch strings.ToLower(filepath.Ext(p)) {
-	case ".png":
-		w.Header().Set("Content-Type", "image/png")
-	case ".jpg", ".jpeg":
-		w.Header().Set("Content-Type", "image/jpeg")
-	case ".webp":
-		w.Header().Set("Content-Type", "image/webp")
-	default:
-		w.Header().Set("Content-Type", "application/octet-stream")
-	}
-	http.ServeFile(w, r, p)
-}
-
-type patchAccountBody struct {
-	DisplayName     string   `json:"displayName"`
-	Email           string   `json:"email"`
-	Roles           []string `json:"roles"`
-	Permissions     []string `json:"permissions"`
-	CurrentPassword string   `json:"currentPassword"`
-	NewPassword     *string  `json:"newPassword"`
-}
-
-type createAccountBody struct {
-	DisplayName string   `json:"displayName"`
-	Email       string   `json:"email"`
-	Password    string   `json:"password"`
-	Roles       []string `json:"roles"`
-	Permissions []string `json:"permissions"`
-}
-
-func (h *Handler) handleAuthAccountsList(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if _, ok := h.requirePermission(w, r, "manage_accounts"); !ok {
-		return
-	}
-	list, err := h.store.ListAccountsPublic()
-	if err != nil {
-		http.Error(w, "failed to list", http.StatusInternalServerError)
-		return
-	}
-	out := make([]model.AccountPublic, 0, len(list))
-	for i := range list {
-		pub := model.ToAccountPublic(list[i])
-		a := list[i]
-		h.fillDefaultAvatar(&pub, &a)
-		out = append(out, pub)
-	}
-	_ = json.NewEncoder(w).Encode(out)
-}
-
-func (h *Handler) handleAuthAccountsPatch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPatch {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	operator, ok := h.requirePermission(w, r, "manage_accounts")
-	if !ok {
-		return
-	}
-	targetID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/auth/accounts/"), "/")
-	if targetID == "" {
-		http.NotFound(w, r)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<14))
-	if err != nil {
-		http.Error(w, "bad body", http.StatusBadRequest)
-		return
-	}
-	var req patchAccountBody
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-
-	before, _ := h.store.GetAccountByID(targetID)
-	updated, err := h.store.AdminUpdateAccount(
-		operator.ID,
-		strings.TrimSpace(req.CurrentPassword),
-		targetID,
-		req.DisplayName,
-		req.Email,
-		req.Roles,
-		req.Permissions,
-		req.NewPassword,
-	)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		switch {
-		case errors.Is(err, store.ErrAdminUpdateDisplayNameEmpty):
-			http.Error(w, "用户名不能为空", http.StatusBadRequest)
-		case errors.Is(err, store.ErrAdminUpdateEmailEmpty):
-			http.Error(w, "邮箱不能为空", http.StatusBadRequest)
-		case errors.Is(err, store.ErrAdminUpdateEmailTaken):
-			http.Error(w, "邮箱已被占用", http.StatusBadRequest)
-		case errors.Is(err, store.ErrPatchMeCurrentPasswordRequired):
-			http.Error(w, "修改登录邮箱或密码需要填写当前密码", http.StatusBadRequest)
-		case errors.Is(err, store.ErrPatchMeWrongCurrentPassword):
-			http.Error(w, "当前密码不正确", http.StatusUnauthorized)
-		case errors.Is(err, store.ErrPatchMePasswordTooShort):
-			http.Error(w, "新密码至少 6 位", http.StatusBadRequest)
-		default:
-			http.Error(w, "failed to save", http.StatusInternalServerError)
-		}
-		return
-	}
-
-	emailChanged := false
-	if before != nil {
-		prevEmail := strings.TrimSpace(before.Email)
-		if prevEmail == "" {
-			prevEmail = strings.TrimSpace(before.Username)
-		}
-		emailChanged = !strings.EqualFold(strings.TrimSpace(req.Email), prevEmail)
-	}
-	passwordChanged := req.NewPassword != nil && strings.TrimSpace(*req.NewPassword) != ""
-	if emailChanged || passwordChanged {
-		h.auth.InvalidateUserSessions(targetID)
-	}
-	if passwordChanged {
-		if before != nil {
-			h.auth.ClearLoginLockout(accountLoginEmail(before))
-		}
-		h.auth.ClearLoginLockout(accountLoginEmail(updated))
-	}
-
-	pub := model.ToAccountPublic(*updated)
-	h.fillDefaultAvatar(&pub, updated)
-	_ = json.NewEncoder(w).Encode(pub)
-}
-
-func (h *Handler) handleAuthAccountsCreate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if _, ok := h.requirePermission(w, r, "manage_accounts"); !ok {
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<14))
-	if err != nil {
-		http.Error(w, "bad body", http.StatusBadRequest)
-		return
-	}
-	var req createAccountBody
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	created, err := h.store.AdminCreateAccount(
-		req.DisplayName,
-		req.Email,
-		req.Password,
-		req.Roles,
-		req.Permissions,
-	)
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrAdminUpdateDisplayNameEmpty):
-			http.Error(w, "用户名不能为空", http.StatusBadRequest)
-		case errors.Is(err, store.ErrAdminUpdateEmailEmpty):
-			http.Error(w, "邮箱不能为空", http.StatusBadRequest)
-		case errors.Is(err, store.ErrAdminUpdateEmailTaken):
-			http.Error(w, "邮箱已被占用", http.StatusBadRequest)
-		case errors.Is(err, store.ErrAdminCreatePasswordEmpty):
-			http.Error(w, "密码不能为空", http.StatusBadRequest)
-		case errors.Is(err, store.ErrPatchMePasswordTooShort):
-			http.Error(w, "新密码至少 6 位", http.StatusBadRequest)
-		default:
-			http.Error(w, "failed to create", http.StatusInternalServerError)
-		}
-		return
-	}
-	pub := model.ToAccountPublic(*created)
-	h.fillDefaultAvatar(&pub, created)
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(pub)
-}
-
-func (h *Handler) handleAuthAccountsDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	operator, ok := h.requirePermission(w, r, "manage_accounts")
-	if !ok {
-		return
-	}
-	targetID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/auth/accounts/"), "/")
-	if targetID == "" {
-		http.NotFound(w, r)
-		return
-	}
-	if err := h.store.AdminDeleteAccount(operator.ID, targetID); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, store.ErrAdminDeleteSelf) {
-			http.Error(w, "不能删除当前登录账号", http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "failed to delete", http.StatusInternalServerError)
-		return
-	}
-	h.auth.InvalidateUserSessions(targetID)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	return user, true
 }
 
 type categoriesVisibilityBody struct {

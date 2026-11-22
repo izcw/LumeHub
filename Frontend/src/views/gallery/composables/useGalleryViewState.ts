@@ -43,7 +43,7 @@ import { useDragSortEditStore } from '@/stores/dragSortEdit'
 import { useNavAddModalStore } from '@/stores/navAddModal'
 import { isMajorPlaceholderFolderKey } from '@/utils/categoryFolderKey'
 import { sortGalleryRows, type GalleryItemSortMode } from '@/utils/galleryItemOrder'
-import { galleryMediaKindFromUrl, isGalleryImageItem } from '@/utils/galleryMedia'
+import { galleryCardSrc, galleryMediaKindFromUrl, isGalleryImageItem } from '@/utils/galleryMedia'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { resolveEditorOriginalUrl, buildShareableResourceUrl } from '@/utils/resourceUrl'
 import type { GalleryItemEditPayload } from '@/components/gallery/GalleryItemEditDialog.vue'
@@ -66,14 +66,15 @@ import { folderResourceRequiresViewKeyByFolderKey } from '@/utils/galleryAccess'
 import { useGalleryUploadPanel } from './useGalleryUploadPanel'
 import {
   buildGridPageSizeOptions,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  galleryPageSize,
   snapPageSizeToGridOptions,
 } from '@/utils/gridPagination'
 
 const CARD_INTRO_ANIM_SEC = 0.45
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50, 100] as const
-const DEFAULT_PAGE_SIZE = 20
-const MAX_PAGE_SIZE = 150
 
 /** Append ?_t=updatedAt for cache-busting after file replacement */
 function appendCacheBust(u: string, updatedAt?: string): string {
@@ -165,23 +166,19 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
         for (const it of detail.items) {
           rows.push({
             id: `${fk}:${it.id}`,
-            url: appendCacheBust(authStore.appendAccessToResourceUrl(it.url), it.updatedAt),
-            shortUrl: it.shortUrl ? authStore.appendAccessToResourceUrl(it.shortUrl) : undefined,
+            url: appendCacheBust(it.url, it.updatedAt),
+            shortUrl: it.shortUrl,
             linkName: it.linkName,
-            originalUrl: it.originalUrl
-              ? authStore.appendAccessToResourceUrl(it.originalUrl)
-              : undefined,
-            editedUrl: it.editedUrl ? authStore.appendAccessToResourceUrl(it.editedUrl) : undefined,
+            originalUrl: it.originalUrl,
+            editedUrl: it.editedUrl,
             useEdited: it.useEdited,
             format: it.format,
             mediaKind: it.mediaKind,
             isLivePhoto: it.isLivePhoto,
-            liveVideoUrl: it.liveVideoUrl
-              ? authStore.appendAccessToResourceUrl(it.liveVideoUrl)
-              : undefined,
+            liveVideoUrl: it.liveVideoUrl,
             categoryName: detail.name,
             thumbnailUrl: it.thumbnailUrl
-              ? appendCacheBust(authStore.appendAccessToResourceUrl(it.thumbnailUrl), it.updatedAt)
+              ? appendCacheBust(it.thumbnailUrl, it.updatedAt)
               : undefined,
             title: it.title,
             tags: it.tags,
@@ -311,7 +308,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   const canDragSort = computed(
     () =>
       !isGlobalSearchView.value &&
-      authStore.authenticated &&
+      authStore.canEditGallery &&
       dragSortEditEnabled.value &&
       searchScope.value === 'current' &&
       !hasActiveFilter.value &&
@@ -320,7 +317,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   )
 
   const showGalleryAdminActions = computed(
-    () => authStore.authenticated && !loading.value && !accessBlocked.value,
+    () => authStore.canEditGallery && !loading.value && !accessBlocked.value,
   )
 
   let loadPageGeneration = 0
@@ -374,8 +371,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       isLivePhoto: row.isLivePhoto,
       liveVideoUrl: row.liveVideoUrl,
       categoryName: row.categoryName || categoryDisplayName.value,
-      /** 列表只加载缩略图（无缩略图时才用原图 URL） */
-      src: row.thumbnailUrl || row.url,
+      src: galleryCardSrc(row),
       cardDate: formatCardDateFromIso(row.uploadedAt || row.updatedAt),
       isNew: !silent,
       loadTime: Date.now(),
@@ -510,7 +506,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     // The layout endpoint is protected when account authentication is enabled.
     // Drag-sort editing is normally only exposed to authenticated users, but
     // this guard also covers stale UI state and auth status transitions.
-    if (authStore.authConfigured && !authStore.authenticated) return
+    if (!authStore.canEditGallery) return
     const columns = columnChoice.value === 'auto' ? 'auto' : String(columnChoice.value)
     try {
       await patchCategoryLayout(fk, {
@@ -811,12 +807,8 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     if (!item) return undefined
     const adjacent = findAdjacentGalleryItem(item.id, direction)
     if (!adjacent) return undefined
-    if (isGalleryImageItem(adjacent)) {
-      const full = adjacent.fullSrc?.trim()
-      return full || undefined
-    }
     const thumb = adjacent.src?.trim()
-    return thumb || undefined
+    return thumb && galleryMediaKindFromUrl(thumb) === 'image' ? thumb : undefined
   }
 
   const viewerAdjacentPrevSrc = computed(() => galleryAdjacentPeekSrc('prev'))
@@ -1292,6 +1284,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     categoryNavStore.galleryMajorForFolderKey(folderKey.value),
   )
   const showAddGalleryEmpty = computed(() => {
+    if (!authStore.canEditGallery) return false
     if (isGlobalSearchView.value) return false
     if (loading.value || accessBlocked.value) return false
     // 导航未加载完成时不能判定「无画廊」，否则会误显示「添加画廊」
@@ -1302,7 +1295,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   })
   const showUploadFloatingPanel = computed(
     () =>
-      !isGlobalSearchView.value && authStore.authenticated && !accessBlocked.value,
+      !isGlobalSearchView.value && authStore.canEditGallery && !accessBlocked.value,
   )
 
   const {
@@ -1316,7 +1309,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   })
 
   function onLoginClick() {
-    authStore.openLoginModal('该相册为私有目录，请先登录。若目录为加密类型，还需输入查看密码。')
+    authStore.openLoginModal()
   }
 
   function onBlockedActionClick() {
@@ -1377,7 +1370,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     if (!key || layoutHydrating.value || isGlobalSearchView.value) return
     // Guest users can still switch layouts locally, but the persistence endpoint
     // requires authentication when auth is enabled. Avoid a delayed 401 request.
-    if (authStore.authConfigured && !authStore.authenticated) return
+    if (!authStore.canEditGallery) return
     if (persistTimer) clearTimeout(persistTimer)
     persistTimer = window.setTimeout(() => {
       persistTimer = null
@@ -1462,37 +1455,27 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
         folderKey.value,
         grant ? { grant } : undefined,
       )
-      const storedPageSize = detail.layout?.pageSize
-      const nextPageSize =
-        typeof storedPageSize === 'number' &&
-        Number.isInteger(storedPageSize) &&
-        storedPageSize > 0 &&
-        storedPageSize <= MAX_PAGE_SIZE
-          ? storedPageSize
-          : DEFAULT_PAGE_SIZE
       pageSizeHydrating = true
-      pageSize.value = nextPageSize
+      pageSize.value = galleryPageSize(detail.layout?.pageSize)
       pageSizeHydrating = false
       itemSortStore.setServerDefault(folderKey.value, detail.itemSortBy)
       await nextTick()
       categoryDisplayName.value = detail.name
       picRows.value = detail.items.map((it) => ({
         id: it.id,
-        url: appendCacheBust(authStore.appendAccessToResourceUrl(it.url), it.updatedAt),
-        shortUrl: it.shortUrl ? authStore.appendAccessToResourceUrl(it.shortUrl) : undefined,
+        url: appendCacheBust(it.url, it.updatedAt),
+        shortUrl: it.shortUrl,
         linkName: it.linkName,
-        originalUrl: it.originalUrl ? authStore.appendAccessToResourceUrl(it.originalUrl) : undefined,
-        editedUrl: it.editedUrl ? authStore.appendAccessToResourceUrl(it.editedUrl) : undefined,
+        originalUrl: it.originalUrl,
+        editedUrl: it.editedUrl,
         useEdited: it.useEdited,
         format: it.format,
         mediaKind: it.mediaKind,
         isLivePhoto: it.isLivePhoto,
-        liveVideoUrl: it.liveVideoUrl
-          ? authStore.appendAccessToResourceUrl(it.liveVideoUrl)
-          : undefined,
+        liveVideoUrl: it.liveVideoUrl,
         categoryName: detail.name,
         thumbnailUrl: it.thumbnailUrl
-          ? appendCacheBust(authStore.appendAccessToResourceUrl(it.thumbnailUrl), it.updatedAt)
+          ? appendCacheBust(it.thumbnailUrl, it.updatedAt)
           : undefined,
         title: it.title,
         tags: it.tags,
@@ -1544,9 +1527,13 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   )
 
   watch(
-    () => [authStore.authConfigured, authStore.authenticated] as const,
-    async ([cfg, ok]) => {
-      if (!cfg || !ok) return
+    () => authStore.authenticated,
+    async (ok, previous) => {
+      if (!ok && previous) {
+        await loadCategory()
+        return
+      }
+      if (!ok) return
       if (accessBlocked.value) {
         accessBlocked.value = false
         await loadCategory()

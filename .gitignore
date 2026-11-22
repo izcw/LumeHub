@@ -7,6 +7,8 @@ Thumbs.db
 
 # 用户图片库（体积大，部署时单独同步）
 Backend/data/resource/
+Backend/data/accounts.json
+Backend/data/system/avatar/
 
 # Go 构建产物
 Backend/lumehub

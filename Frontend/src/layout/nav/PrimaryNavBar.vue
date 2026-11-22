@@ -186,7 +186,7 @@ const authStore = useAuthStore()
 const navAddModalStore = useNavAddModalStore()
 const dragSortEditStore = useDragSortEditStore()
 const { primaryNavLinks } = storeToRefs(categoryNavStore)
-const { authenticated, authConfigured, authBootstrapping, showsLoggedInNav } = storeToRefs(authStore)
+const { authenticated, authBootstrapping } = storeToRefs(authStore)
 const navLinks = computed(() => primaryNavLinks.value)
 const userMenuOpen = ref(false)
 const userMenuRef = ref<HTMLElement | null>(null)
@@ -217,11 +217,11 @@ const userMenuItems = computed<UserMenuItem[]>(() => {
   if (canManageAccounts.value) {
     items.push({ key: 'recycle', label: '回收站', iconSrc: recycleSrc })
   }
-  items.push({ key: 'signout', label: 'Sign Out', iconSrc: exitSrc })
+  items.push({ key: 'signout', label: '退出登录', iconSrc: exitSrc })
   return items
 })
 
-const showNavCustomize = computed(() => showsLoggedInNav.value && authConfigured.value)
+const showNavCustomize = computed(() => authStore.canEditGallery)
 const { enabled: dragSortEditEnabled } = storeToRefs(dragSortEditStore)
 const primaryNavEditEnabled = computed(() => showNavCustomize.value && dragSortEditEnabled.value)
 
@@ -256,15 +256,15 @@ function openNavAdd() {
 }
 
 const sheetAvatarSrc = computed(() => {
-  if (showsLoggedInNav.value) {
-    return authStore.resolvedAvatarUrl() || personSrc
+  if (authenticated.value) {
+    return authStore.resolvedAvatarUrl()
   }
-  return authStore.guestAvatarSrc() || guestAvatarFallbackSrc
+  return authStore.guestAvatarUrl || guestAvatarFallbackSrc
 })
 
 const accountAria = computed(() => {
   if (authBootstrapping.value) return '正在恢复登录状态'
-  if (showsLoggedInNav.value && authenticated.value) {
+  if (authenticated.value) {
     return isMobileNav.value ? '账户设置' : '账户信息，点击查看或退出'
   }
   return '未登录，点击登录'
@@ -272,9 +272,9 @@ const accountAria = computed(() => {
 
 async function handleAvatarClick() {
   if (authBootstrapping.value) {
-    void authStore.refreshStatus()
+    await authStore.refreshStatus()
   }
-  if (authenticated.value || (authBootstrapping.value && authStore.hasStoredSession())) {
+  if (authenticated.value) {
     if (isMobileNav.value) {
       userMenuOpen.value = false
       await authStore.openProfileModal()
@@ -288,13 +288,7 @@ async function handleAvatarClick() {
     }
     return
   }
-  authStore.openLoginModal(
-    authStore.authStatusError
-      ? authStore.authStatusError
-      : authConfigured.value
-        ? '登录后可查看私密目录；加密目录需额外输入查看密码'
-        : '当前服务器未启用登录（无 accounts.json 用户且无 LUMEHUB_PASSWORD），仅供浏览公开内容。',
-  )
+  authStore.openLoginModal()
   closeMenu()
 }
 
@@ -317,7 +311,7 @@ async function openRecycleFromMenu() {
 }
 
 async function logoutFromMenu() {
-  await authStore.logout()
+  if (!(await authStore.logout())) return
   userMenuOpen.value = false
   closeMenu()
 }

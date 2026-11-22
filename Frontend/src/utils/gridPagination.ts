@@ -1,5 +1,14 @@
 import type { MasonryColumnChoice } from '@/stores/masonryLayout'
 
+export const DEFAULT_PAGE_SIZE = 20
+export const MAX_PAGE_SIZE = 150
+
+export function galleryPageSize(size?: number): number {
+  return typeof size === 'number' && Number.isInteger(size) && size > 0 && size <= MAX_PAGE_SIZE
+    ? size
+    : DEFAULT_PAGE_SIZE
+}
+
 export const GRID_COL_BREAKPOINTS: readonly { minWidth: number; cols: number }[] = [
   { minWidth: 1200, cols: 4 },
   { minWidth: 768, cols: 3 },

@@ -1,9 +1,9 @@
 /** 根据图像像素跨度选择标尺主刻度步长（像素） */
-export function chooseRulerStep(spanPx: number): number {
+export function chooseRulerStep(spanPx: number, maxIntervals = 10): number {
   const steps = [1, 2, 5, 10, 20, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]
   if (spanPx <= 0) return 100
   for (const step of steps) {
-    if (spanPx / step <= 10) return step
+    if (spanPx / step <= maxIntervals) return step
   }
   return steps[steps.length - 1]!
 }
@@ -17,7 +17,8 @@ export type RulerMark = {
 /** 生成 Photoshop 风格标尺刻度（主刻度带数字，次刻度仅在间距足够时显示） */
 export function buildRulerMarks(imagePx: number, displayPx: number): RulerMark[] {
   if (imagePx <= 0 || displayPx <= 0) return []
-  const majorStep = chooseRulerStep(imagePx)
+  const maxIntervals = Math.max(1, Math.min(10, Math.floor(displayPx / 40)))
+  const majorStep = chooseRulerStep(imagePx, maxIntervals)
   const marks: RulerMark[] = []
 
   for (let px = 0; px <= imagePx + 0.5; px += majorStep) {

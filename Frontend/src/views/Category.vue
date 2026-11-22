@@ -11,7 +11,7 @@ import { storeToRefs } from 'pinia'
 import GalleryView from '@/views/GalleryView.vue'
 import { useCategoryNavStore } from '@/stores/categoryNav'
 import { useAuthStore } from '@/stores/auth'
-import { folderNavEntryVisible } from '@/utils/galleryAccess'
+import { folderNavEntryVisible, lookupGalleryFolder } from '@/utils/galleryAccess'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,8 +27,11 @@ const folderKey = computed(() => {
 const routeAllowed = ref(true)
 
 watch(
-  [folderKey, canAccessPrivate, () => categoryNav.loaded],
-  async ([fk, authed]) => {
+  [folderKey, canAccessPrivate, () => categoryNav.loaded, () => auth.authBootstrapping],
+  async ([fk, authed, , checking], _, onCleanup) => {
+    if (checking) return
+    let current = true
+    onCleanup(() => { current = false })
     if (!fk) {
       routeAllowed.value = true
       return
@@ -36,7 +39,10 @@ watch(
     if (!categoryNav.loaded) {
       await categoryNav.fetchFromServer()
     }
-    const visible = folderNavEntryVisible(categoryNav.doc, fk, authed)
+    if (!current) return
+    // Keep a private deep link open so GalleryView can show its sign-in action.
+    const visible = !!lookupGalleryFolder(categoryNav.doc, fk) ||
+      folderNavEntryVisible(categoryNav.doc, fk, authed)
     routeAllowed.value = visible
     if (!visible) {
       await router.replace('/')

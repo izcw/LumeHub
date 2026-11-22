@@ -210,6 +210,10 @@ func rewriteResourcePathByAlias(st *store.Store, folderKey string, tail []string
 		}
 	}
 	for _, it := range items {
+		original := strings.TrimLeft(filepath.ToSlash(it.Filename), "/")
+		if strings.HasPrefix(reqNorm, "original/") && normalizeResourceAlias(original) == reqNorm {
+			return "/" + folderKey + "/" + original, true
+		}
 		if !itemMatchesResourceAlias(reqNorm, it) {
 			continue
 		}

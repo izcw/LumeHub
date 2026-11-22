@@ -76,11 +76,7 @@
             <div class="item-edit__section">
               <label class="item-edit__field">
                 <span>短链接别名</span>
-                <div class="item-edit__link-row">
-                  <Input v-model="linkStemModel" type="text" placeholder="例如 123" />
-                  <span class="item-edit__link-ext">{{ linkNameExt }}</span>
-                </div>
-                <!-- <p class="item-edit__hint">后缀由原版文件决定。</p> -->
+                <Input v-model="linkStemModel" type="text" placeholder="例如 report_v2.final" />
                 <button
                   v-if="shareableShortLinkPreview"
                   type="button"
@@ -170,6 +166,54 @@
               </div>
             </div>
 
+            <div class="item-edit__section item-edit__panel-actions">
+              <Button type="info" size="small" native-type="button" @click="editor.resetCrop(); repaint()">复原</Button>
+            </div>
+
+            <form class="item-edit__section" @submit.prevent="editor.applyCropAspect(cropRatio)">
+              <h4 class="item-edit__sub-title">比例预设</h4>
+              <div class="item-edit__chip-grid item-edit__ratio-presets">
+                <button v-for="ratio in ratioPresets" :key="ratio" type="button"
+                  class="item-edit__chip-btn" :class="{ 'is-active': isCropRatioActive(ratio) }"
+                  :aria-pressed="isCropRatioActive(ratio)" :disabled="!cropReady"
+                  @click="selectCropRatio(ratio)">{{ ratio }}</button>
+              </div>
+              <label class="item-edit__field">
+                <span>自定义比例</span>
+                <Input v-model="cropRatioText" placeholder="例如 16:9" />
+              </label>
+              <p v-if="cropRatioText && !validCropRatio" class="item-edit__hint">请输入可在原图中框选的宽高比，例如 16:9。</p>
+              <div class="item-edit__panel-actions">
+                <Button type="info" size="small" native-type="submit" :disabled="!validCropRatio">应用比例</Button>
+                <Button v-if="!commonRatioSelected" type="info" size="small" :disabled="!validCropRatio" @click="toggleSavedRatio">
+                  {{ savedRatioSelected ? '删除比例预设' : '保存比例预设' }}
+                </Button>
+              </div>
+            </form>
+
+            <div class="item-edit__section" @focusout="endCropSizeEdit">
+              <h4 class="item-edit__sub-title">选框尺寸（px）</h4>
+              <div class="item-edit__size-row">
+                <label class="item-edit__size-col">
+                  <span class="item-edit__size-label">选框宽</span>
+                  <Input :model-value="cropDimensionText('w')" type="number" :disabled="!cropReady"
+                    @update:model-value="editCropDimension('w', $event)" @keydown.enter.prevent="endCropSizeEdit" />
+                </label>
+                <span class="item-edit__size-sep" aria-hidden="true">×</span>
+                <label class="item-edit__size-col">
+                  <span class="item-edit__size-label">选框高</span>
+                  <Input :model-value="cropDimensionText('h')" type="number" :disabled="!cropReady"
+                    @update:model-value="editCropDimension('h', $event)" @keydown.enter.prevent="endCropSizeEdit" />
+                </label>
+              </div>
+              <label class="item-edit__field item-edit__field--check">
+                <Checkbox :model-value="editor.lockCropAspect.value" :disabled="!cropReady"
+                  @update:model-value="editor.recordEditHistory(); editor.lockCropAspect.value = $event">锁定宽高比</Checkbox>
+              </label>
+              <p v-if="cropDraft?.text" class="item-edit__hint">请输入正整数，选框宽高须在原图 {{ naturalSizeText }} 范围内。</p>
+              <p v-if="outputSizeText" class="item-edit__hint">实际导出尺寸为 {{ outputSizeText }} px</p>
+            </div>
+
             <div class="item-edit__section">
               <h4 class="item-edit__sub-title">变换</h4>
               <div class="item-edit__toggle-group item-edit__toggle-group--triple">
@@ -203,29 +247,9 @@
               </div>
             </div>
 
-            <div class="item-edit__section">
-              <h4 class="item-edit__sub-title">输出尺寸</h4>
-              <div class="item-edit__size-row">
-                <label class="item-edit__size-col">
-                  <span class="item-edit__size-label">宽</span>
-                  <Input v-model="outWidthText" type="text" inputmode="numeric" placeholder="自动" @focus="markEditHistory" />
-                </label>
-                <span class="item-edit__size-sep" aria-hidden="true">×</span>
-                <label class="item-edit__size-col">
-                  <span class="item-edit__size-label">高</span>
-                  <Input v-model="outHeightText" type="text" inputmode="numeric" placeholder="自动" @focus="markEditHistory" />
-                </label>
-              </div>
-              <label class="item-edit__field item-edit__field--check">
-                <Checkbox v-model="lockAspect" @click="markEditHistory">锁定比例</Checkbox>
-              </label>
-              <div class="item-edit__panel-actions">
-                <Button type="info" size="small" native-type="button" @click="syncSizeFromCropEdit">同步裁切区</Button>
-                <Button type="info" size="small" native-type="button" @click="clearOutputSizeEdit">清除尺寸</Button>
-                <Button type="info" size="small" native-type="button" @click="editor.resetCrop(); repaint()">重置裁切</Button>
-              </div>
-            </div>
+          </template>
 
+          <template v-if="activeTab === 'crop'">
             <div class="item-edit__section">
               <h4 class="item-edit__sub-title">尺寸预设</h4>
               <div class="item-edit__preset-grid">
@@ -235,7 +259,8 @@
                   type="button"
                   class="item-edit__preset-card"
                   :class="{ 'is-custom': preset.custom }"
-                  @click="applyPreset(preset)"
+                  :disabled="!cropReady"
+                  @click="editor.applyPreset(preset)"
                 >
                   <span class="item-edit__preset-name">
                     {{ preset.label }}
@@ -367,7 +392,7 @@
             <p class="item-edit__hint">
               “下载原图”会直接下载原始文件；“下载压缩图片”按当前裁切、尺寸、水印和质量设置导出。
               <template v-if="payload?.fileSize">
-                当前原版约 {{ formatFileSize(payload.fileSize) }}。
+                当前{{ sourceVersionLabel }}约 {{ formatFileSize(payload.fileSize) }}。
               </template>
             </p>
 
@@ -438,7 +463,7 @@
                 :disabled="saving"
                 @click="onOriginalDownload"
               >
-                下载原图<span v-if="payload?.fileSize">（约 {{ formatFileSize(payload.fileSize) }}）</span>
+                下载原图<span v-if="payload?.fileSize && !payload.useEdited">（约 {{ formatFileSize(payload.fileSize) }}）</span>
               </Button>
             </div>
           </template>
@@ -481,7 +506,7 @@
         <div class="item-edit__preview-head">
           <div class="item-edit__preview-meta">
             <span class="item-edit__preview-dim">
-              <span class="item-edit__preview-dim-label">原图</span>
+              <span class="item-edit__preview-dim-label">{{ sourceVersionLabel }}</span>
               <span class="item-edit__preview-dim-value">{{ naturalSizeText }}</span>
             </span>
             <span class="item-edit__preview-divider" aria-hidden="true" />
@@ -520,13 +545,27 @@
                 <img :src="iconRevoke" alt="" width="16" height="16" />
               </button>
             </div>
-            <template v-if="isZoomed">
-              <span class="item-edit__zoom-badge">{{ Math.round(zoom * 100) }}%</span>
+            <div v-if="editingCrop" class="item-edit__canvas-zoom">
+              <RangeSlider
+                :model-value="canvasZoomPercent" :min="1" :max="400" :disabled="!cropReady"
+                aria-label="画布缩放" :aria-valuetext="canvasZoomPercent + '%'"
+                @update:model-value="editor.setCanvasZoom"
+              />
+              <button type="button" class="item-edit__zoom-badge" title="恢复到 100%"
+                :aria-label="`画布缩放 ${canvasZoomPercent}%，恢复到 100%`"
+                @click="editor.setCanvasZoom(100)">{{ canvasZoomPercent }}%</button>
+            </div>
+            <template v-if="(isZoomed || (editingCrop && canvasZoomPercent !== 100)) && !showOutputPreview">
+              <span v-if="!editingCrop" class="item-edit__zoom-badge">{{ Math.round(zoom * 100) }}%</span>
               <button type="button" class="item-edit__zoom-reset" @click="resetZoomView">重置视图</button>
             </template>
           </div>
         </div>
-        <div class="item-edit__viewport" :class="{ 'is-compact-stage': isStackLayout }">
+        <div v-if="showOutputPreview" class="item-edit__output-stage" :aria-busy="exportEstimateLoading">
+          <img v-if="exportPreviewUrl" :src="exportPreviewUrl" alt="输出预览" />
+          <span v-else-if="cropReady && !exportEstimateLoading">无法生成导出预览</span>
+        </div>
+        <div v-show="!showOutputPreview" class="item-edit__viewport" :class="{ 'is-compact-stage': isStackLayout }">
           <div v-if="showPreviewRulers" class="item-edit__ruler-corner" aria-hidden="true">
             <span class="item-edit__ruler-unit">px</span>
           </div>
@@ -571,7 +610,9 @@
           <div
             ref="stageRef"
             class="item-edit__stage"
-            :class="{ 'is-panning': isPanning, 'is-pinching': isPinching }"
+            :class="{ 'is-panning': isPanning, 'is-pinching': isPinching,
+              'is-cropping': editingCrop, 'is-image-selected': editingCrop && cropSelection === 'image',
+              'is-frame-selected': editingCrop && cropSelection === 'frame' }"
             @wheel.prevent="onStageWheel"
             @contextmenu.prevent
             @pointerdown.capture="onStagePointerCapture"
@@ -598,20 +639,16 @@
                 :class="{ 'is-transform-anim': transformAnimating }"
                 :style="layerInnerStyle"
               >
-                <canvas ref="canvasRef" class="item-edit__canvas" />
+                <canvas ref="canvasRef" class="item-edit__canvas" :aria-label="sourceVersionLabel + '预览'" />
                 <div
                   v-if="showCropOverlay"
                   class="item-edit__crop"
                   :style="cropBoxStyle"
-                  @pointerdown="onCropOverlayPointerDown"
+                  @pointerdown.stop="onCropOverlayPointerDown"
                 >
                   <span class="item-edit__crop-shade" aria-hidden="true" />
                   <span class="item-edit__crop-grid" aria-hidden="true" />
                   <span class="item-edit__crop-frame" aria-hidden="true" />
-                  <span class="crop-handle crop-handle--n" />
-                  <span class="crop-handle crop-handle--s" />
-                  <span class="crop-handle crop-handle--e" />
-                  <span class="crop-handle crop-handle--w" />
                   <span class="crop-handle crop-handle--nw" />
                   <span class="crop-handle crop-handle--ne" />
                   <span class="crop-handle crop-handle--sw" />
@@ -794,6 +831,7 @@ import {
   removeCustomExportQualityPreset,
 } from '@/utils/customExportQualityPresets'
 import { buildRulerMarks } from '@/utils/imageRuler'
+import { commonCropRatios, loadCropRatios, parseCropRatio, saveCropRatios } from '@/utils/cropRatioPresets'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import {
   effectiveFolderAccessPolicy,
@@ -813,7 +851,6 @@ import {
   exportQualitySummary,
   isExportPresetActive as matchExportQualityPreset,
   useGalleryImageEditor,
-  type SizePreset,
   type WatermarkPreset,
   type ExportQualityPreset,
 } from '@/composables/useGalleryImageEditor'
@@ -857,10 +894,10 @@ type TransferOption = { label: string; value: string; disabled?: boolean }
 const TAB_META: Record<EditTab, { label: string; short: string; icon: string; desc: string }> = {
   basic: { label: '基本信息', short: '基本', icon: iconInformation, desc: '文件属性与元数据' },
   crop: {
-    label: '裁切与尺寸',
+    label: '裁切',
     short: '裁切',
     icon: iconCropping,
-    desc: '裁切范围、输出尺寸、镜像翻转与尺寸预设',
+    desc: '拖选框移动，拖四角调整大小。在图片上拖动或缩放可调整构图，在空白处操作可移动或缩放画布。',
   },
   watermark: { label: '水印', short: '水印', icon: iconWatermark, desc: '文字水印、字号与位置' },
   export: {
@@ -922,7 +959,10 @@ const shareableShortLinkPreview = computed(() => {
   })
 })
 
-const editor = useGalleryImageEditor()
+const activeTab = ref<EditTab>('basic')
+const editingCrop = computed(() => activeTab.value === 'crop')
+const cropSelection = ref<'image' | 'frame' | 'canvas'>('image')
+const editor = useGalleryImageEditor(editingCrop)
 const {
   cropReady,
   cropBoxStyle,
@@ -931,9 +971,8 @@ const {
   transformAnimating,
   naturalSizeText,
   cropSizeText,
-  outWidthText,
-  outHeightText,
-  lockAspect,
+  outputPixels,
+  canvasZoomPercent,
   flipH,
   flipV,
   rotationQuarter,
@@ -955,7 +994,6 @@ const {
   canUndo,
   canRedo,
 } = editor
-const activeTab = ref<EditTab>('basic')
 const linkStemModel = ref('')
 const titleModel = ref('')
 const selectedTags = ref<string[]>([])
@@ -970,14 +1008,73 @@ const customPresets = ref(loadCustomSizePresets())
 const customPresetLabel = ref('')
 const customPresetWidth = ref('')
 const customPresetHeight = ref('')
+const cropRatioText = ref('')
+const customRatios = ref(loadCropRatios())
+const ratioPresets = computed(() => [...commonCropRatios, ...customRatios.value])
+const cropRatio = computed(() => parseCropRatio(cropRatioText.value))
+const commonRatioSelected = computed(() => commonCropRatios.some(r => parseCropRatio(r) === cropRatio.value))
+const savedRatioSelected = computed(() => customRatios.value.find(r => parseCropRatio(r) === cropRatio.value))
+const validCropRatio = computed(() => {
+  const src = editor.sourcePixels.value
+  return src && cropRatio.value >= 1 / src.h && cropRatio.value <= src.w
+})
+function selectCropRatio(label: string) {
+  cropRatioText.value = label
+  if (validCropRatio.value) editor.applyCropAspect(cropRatio.value)
+}
+
+function isCropRatioActive(label: string) {
+  const src = editor.sourcePixels.value
+  if (!src || !editor.lockCropAspect.value) return false
+  const actual = crop.value.w * src.w / (crop.value.h * src.h)
+  return Math.abs(actual / parseCropRatio(label) - 1) < 1e-8
+}
+
+function toggleSavedRatio() {
+  if (!validCropRatio.value || commonRatioSelected.value) return
+  const existing = savedRatioSelected.value
+  const next = existing ? customRatios.value.filter(r => r !== existing)
+    : [...customRatios.value, cropRatioText.value.trim().replace(/\s/g, '').replace('：', ':')]
+  try {
+    saveCropRatios(next)
+    customRatios.value = next
+  } catch {
+    messageStore.show('无法保存比例预设，请检查浏览器存储权限', 'error')
+  }
+}
+
+type CropAxis = 'w' | 'h'
+const cropDraft = ref<{ axis: CropAxis; text: string } | null>(null)
+let cropSizeEditStarted = false
+
+function cropDimensionText(axis: CropAxis) {
+  if (cropDraft.value?.axis === axis) return cropDraft.value.text
+  return String(editor.cropPixels.value?.[axis] ?? '')
+}
+
+function editCropDimension(axis: CropAxis, text: string) {
+  if (editor.setCropDimension(axis, Number(text), !cropSizeEditStarted)) {
+    cropSizeEditStarted = true
+    cropDraft.value = null
+  } else {
+    cropDraft.value = { axis, text }
+  }
+}
+
+function endCropSizeEdit() {
+  cropSizeEditStarted = false
+  cropDraft.value = null
+}
 const customWatermarkPresets = ref(loadCustomWatermarkPresets())
 const customWatermarkLabel = ref('')
 const customExportQualityPresets = ref(loadCustomExportQualityPresets())
 const customExportLabel = ref('')
 const exportEstimateBytes = ref<number | null>(null)
 const exportEstimateLoading = ref(false)
-let exportEstimateTimer: ReturnType<typeof setTimeout> | null = null
-let exportEstimateSeq = 0
+const exportPreviewUrl = ref('')
+let exportPreviewSession = 0
+let exportRenderRunning = false
+let exportRenderQueued = false
 const replaceFile = ref<File | null>(null)
 const replaceFileName = ref('')
 const replaceInputRef = ref<HTMLInputElement | null>(null)
@@ -985,6 +1082,7 @@ const saving = ref(false)
 const errorText = ref('')
 const exifData = ref<ExifResult>({})
 const stageRef = ref<HTMLDivElement | null>(null)
+const showOutputPreview = computed(() => activeTab.value === 'export')
 
 const stackLayoutMq =
   typeof window !== 'undefined' ? window.matchMedia('(max-width: 960px)') : null
@@ -1087,8 +1185,8 @@ const showCropOverlay = computed(
 )
 
 const outputSizeText = computed(() => {
-  if (!outWidthText.value && !outHeightText.value) return ''
-  return `${outWidthText.value || '自动'} × ${outHeightText.value || '自动'}`
+  const size = editor.outputPixels.value
+  return size ? `${size.w} × ${size.h}` : ''
 })
 
 const exportQualitySummaryText = computed(() =>
@@ -1146,17 +1244,17 @@ const allExportQualityPresets = computed(() => [
 ])
 
 const topRulerMarks = computed(() => {
-  const img = editor.sourceImg.value
+  const pixels = editor.sourcePixels.value
   const d = editor.baseDisplay.value
-  if (!img || d.w <= 0) return []
-  return buildRulerMarks(img.naturalWidth, d.w * zoom.value)
+  if (!pixels || d.w <= 0) return []
+  return buildRulerMarks(pixels.w, d.w * zoom.value)
 })
 
 const leftRulerMarks = computed(() => {
-  const img = editor.sourceImg.value
+  const pixels = editor.sourcePixels.value
   const d = editor.baseDisplay.value
-  if (!img || d.h <= 0) return []
-  return buildRulerMarks(img.naturalHeight, d.h * zoom.value)
+  if (!pixels || d.h <= 0) return []
+  return buildRulerMarks(pixels.h, d.h * zoom.value)
 })
 
 const topRulerTrackStyle = computed(() => {
@@ -1185,9 +1283,9 @@ function nextRulerGuideId() {
 }
 
 function clampGuidePos(axis: 'v' | 'h', pos: number): number {
-  const img = editor.sourceImg.value
-  if (!img) return 0
-  const max = axis === 'v' ? img.naturalWidth : img.naturalHeight
+  const pixels = editor.sourcePixels.value
+  if (!pixels) return 0
+  const max = axis === 'v' ? pixels.w : pixels.h
   return Math.min(max, Math.max(0, pos))
 }
 
@@ -1196,39 +1294,39 @@ function roundGuidePos(axis: 'v' | 'h', pos: number): number {
 }
 
 function imageXFromClientX(clientX: number): number {
-  const img = editor.sourceImg.value
+  const pixels = editor.sourcePixels.value
   const d = editor.baseDisplay.value
   const stage = stageRef.value
-  if (!img || !stage || d.w <= 0) return 0
+  if (!pixels || !stage || d.w <= 0) return 0
   const rect = stage.getBoundingClientRect()
   const rel = clientX - rect.left - d.offsetX - editor.panX.value
   const displayW = d.w * zoom.value
   if (displayW <= 0) return 0
-  return clampGuidePos('v', (rel / displayW) * img.naturalWidth)
+  return clampGuidePos('v', (rel / displayW) * pixels.w)
 }
 
 function imageYFromClientY(clientY: number): number {
-  const img = editor.sourceImg.value
+  const pixels = editor.sourcePixels.value
   const d = editor.baseDisplay.value
   const stage = stageRef.value
-  if (!img || !stage || d.h <= 0) return 0
+  if (!pixels || !stage || d.h <= 0) return 0
   const rect = stage.getBoundingClientRect()
   const rel = clientY - rect.top - d.offsetY - editor.panY.value
   const displayH = d.h * zoom.value
   if (displayH <= 0) return 0
-  return clampGuidePos('h', (rel / displayH) * img.naturalHeight)
+  return clampGuidePos('h', (rel / displayH) * pixels.h)
 }
 
 function guideLineStyle(guide: RulerGuide): Record<string, string> {
-  const img = editor.sourceImg.value
+  const pixels = editor.sourcePixels.value
   const d = editor.baseDisplay.value
-  if (!img || d.w <= 0 || d.h <= 0) return { display: 'none' }
+  if (!pixels || d.w <= 0 || d.h <= 0) return { display: 'none' }
 
   if (guide.axis === 'v') {
-    const left = d.offsetX + editor.panX.value + (guide.pos / img.naturalWidth) * d.w * zoom.value
+    const left = d.offsetX + editor.panX.value + (guide.pos / pixels.w) * d.w * zoom.value
     return { left: `${left}px` }
   }
-  const top = d.offsetY + editor.panY.value + (guide.pos / img.naturalHeight) * d.h * zoom.value
+  const top = d.offsetY + editor.panY.value + (guide.pos / pixels.h) * d.h * zoom.value
   return { top: `${top}px` }
 }
 
@@ -1271,7 +1369,8 @@ function beginRulerGuideDrag(id: string, axis: 'v' | 'h', _pointerId?: number) {
 }
 
 function removeRulerGuide(id: string) {
-  rulerGuides.value = rulerGuides.value.filter((g) => g.id !== id)
+  const index = rulerGuides.value.findIndex((g) => g.id === id)
+  if (index >= 0) rulerGuides.value.splice(index, 1)
 }
 
 function onTopRulerPointerDown(event: PointerEvent) {
@@ -1327,6 +1426,8 @@ const activeTabLabel = computed(() => TAB_META[activeTab.value].label)
 const activeTabDesc = computed(() => TAB_META[activeTab.value].desc)
 
 const canRevertEdited = computed(() => Boolean(props.payload?.useEdited))
+const sourceVersionLabel = computed(() => canRevertEdited.value ? '编辑版' : '原图')
+
 
 function normalizedTags(tags: readonly string[] | undefined): string[] {
   return (tags ?? []).map((tag) => tag.trim()).filter(Boolean)
@@ -1377,7 +1478,7 @@ function formatDate(iso?: string): string {
 
 const cropSizeRows = computed(() => {
   const rows: { label: string; value: string }[] = [
-    { label: '原图', value: naturalSizeText.value },
+    { label: sourceVersionLabel.value, value: naturalSizeText.value },
     { label: '裁切区', value: cropSizeText.value },
   ]
   if (outputSizeText.value) {
@@ -1398,14 +1499,14 @@ const infoRows = computed((): InfoRow[] => {
     { label: '类型', value: kind },
     { label: '格式', value: fmt, kind: 'tag' },
     {
-      label: isImage.value ? '原版大小' : '大小',
+      label: isImage.value ? sourceVersionLabel.value + '大小' : '大小',
       value: formatFileSize(p?.fileSize),
       kind: 'tag',
     },
   ]
 
   if (isImage.value && naturalSizeText.value !== '—') {
-    rows.push({ label: '原图尺寸', value: naturalSizeText.value })
+    rows.push({ label: sourceVersionLabel.value + '尺寸', value: naturalSizeText.value })
   }
   if (isImage.value) {
     const outputVal =
@@ -1460,6 +1561,7 @@ function syncLinkStemFromPayload() {
 }
 
 function resetForm() {
+  cropSelection.value = 'image'
   activeTab.value = 'basic'
   syncLinkStemFromPayload()
   titleModel.value = props.payload?.title?.trim() ?? ''
@@ -1470,6 +1572,9 @@ function resetForm() {
   customPresetLabel.value = ''
   customPresetWidth.value = ''
   customPresetHeight.value = ''
+  cropRatioText.value = ''
+  customRatios.value = loadCropRatios()
+  endCropSizeEdit()
   customWatermarkPresets.value = loadCustomWatermarkPresets()
   customWatermarkLabel.value = ''
   customExportQualityPresets.value = loadCustomExportQualityPresets()
@@ -1485,7 +1590,7 @@ function resetForm() {
   markdownEditing.value = false
   clearRulerGuides()
   editor.resetTransformState()
-  clearExportEstimate()
+  clearExportPreview()
 }
 
 function fullLinkName(): string {
@@ -1531,18 +1636,6 @@ function redoEditStep() {
   repaint()
 }
 
-function syncSizeFromCropEdit() {
-  editor.recordEditHistory()
-  editor.syncSizeFromCrop()
-  repaint()
-}
-
-function clearOutputSizeEdit() {
-  editor.recordEditHistory()
-  clearOutputSize()
-  repaint()
-}
-
 function resetTransformEdit() {
   editor.recordEditHistory()
   resetTransform()
@@ -1557,12 +1650,14 @@ function toggleFlipVEdit() {
 }
 
 function resetZoomView() {
+  if (editingCrop.value) editor.setCanvasZoom(100)
   editor.resetZoom()
   repaint()
 }
 
 function onStagePointerCapture(event: PointerEvent) {
   editor.onStagePointerCaptureDown(event, stageRef.value)
+  if (editingCrop.value && isPinching.value && cropSelection.value === 'frame') cropSelection.value = 'image'
 }
 
 function onStagePointerCaptureMove(event: PointerEvent) {
@@ -1574,24 +1669,18 @@ function onStagePointerCaptureEnd(event: PointerEvent) {
 }
 
 function onStagePointerDown(event: PointerEvent) {
-  if (event.button === 2) {
-    editor.onStagePanPointerDown(event)
-    return
-  }
-  if (event.pointerType !== 'mouse' && event.button === 0) {
-    const target = event.target
-    if (target instanceof HTMLElement && target.closest('.item-edit__crop')) return
-    editor.onStagePanPointerDown(event)
-  }
+  if (editingCrop.value) cropSelection.value = editor.isCanvasBackground(event.target) ? 'canvas' : 'image'
+  editor.onStagePanPointerDown(event)
 }
 
 function onCropOverlayPointerDown(event: PointerEvent) {
   if (isPinching.value) return
   if (event.button === 2) {
-    editor.onStagePanPointerDown(event)
+    onStagePointerDown(event)
     return
   }
   if (event.button === 0) {
+    cropSelection.value = 'frame'
     editor.onCropPointerDown(event)
   }
 }
@@ -1645,11 +1734,6 @@ function onReplaceSelected(event: Event) {
   }
 }
 
-function clearOutputSize() {
-  outWidthText.value = ''
-  outHeightText.value = ''
-}
-
 function rotateImageCCW() {
   editor.rotateCCW(repaint)
 }
@@ -1658,11 +1742,6 @@ function resetTransform() {
   flipH.value = false
   flipV.value = false
   rotationQuarter.value = 0
-  repaint()
-}
-
-function applyPreset(preset: SizePreset) {
-  editor.applyPreset(preset)
   repaint()
 }
 
@@ -1677,9 +1756,10 @@ function clearWatermarkView() {
 }
 
 function fillCustomPresetFromCurrent() {
-  editor.syncSizeFromCrop()
-  customPresetWidth.value = outWidthText.value
-  customPresetHeight.value = outHeightText.value
+  const size = editor.outputPixels.value
+  if (!size) return
+  customPresetWidth.value = String(size.w)
+  customPresetHeight.value = String(size.h)
 }
 
 function saveCustomPreset() {
@@ -1720,40 +1800,36 @@ function removeCustomWatermark(id: string) {
   customWatermarkPresets.value = removeCustomWatermarkPreset(id)
 }
 
-function clearExportEstimate() {
-  exportEstimateSeq += 1
-  if (exportEstimateTimer != null) {
-    clearTimeout(exportEstimateTimer)
-    exportEstimateTimer = null
-  }
+function setExportPreview(blob: Blob | null) {
+  const previous = exportPreviewUrl.value
+  exportPreviewUrl.value = blob ? URL.createObjectURL(blob) : ''
+  exportEstimateBytes.value = blob?.size ?? null
+  if (previous) URL.revokeObjectURL(previous)
+}
+
+function clearExportPreview() {
+  exportPreviewSession++
+  exportRenderQueued = false
   exportEstimateLoading.value = false
-  exportEstimateBytes.value = null
+  setExportPreview(null)
 }
 
-function scheduleExportEstimate() {
-  if (exportEstimateTimer != null) clearTimeout(exportEstimateTimer)
-  exportEstimateTimer = setTimeout(() => {
-    exportEstimateTimer = null
-    void refreshExportEstimate()
-  }, 400)
-}
-
-async function refreshExportEstimate() {
-  if (!props.open || !isImage.value || activeTab.value !== 'export' || !cropReady.value) {
-    clearExportEstimate()
-    return
-  }
-  const seq = ++exportEstimateSeq
+async function refreshExportPreview() {
+  exportRenderQueued = true
   exportEstimateLoading.value = true
+  if (exportRenderRunning) return
+  exportRenderRunning = true
   try {
-    const size = await editor.estimateEditedBlobSize()
-    if (seq !== exportEstimateSeq) return
-    exportEstimateBytes.value = size
-  } catch {
-    if (seq !== exportEstimateSeq) return
-    exportEstimateBytes.value = null
+    // Coalesce slider events while encoding, then render the latest settings.
+    while (exportRenderQueued) {
+      exportRenderQueued = false
+      const session = exportPreviewSession
+      const blob = await editor.renderEditedBlob().catch(() => null)
+      if (session === exportPreviewSession) setExportPreview(blob)
+    }
   } finally {
-    if (seq === exportEstimateSeq) exportEstimateLoading.value = false
+    exportRenderRunning = false
+    exportEstimateLoading.value = false
   }
 }
 
@@ -1832,11 +1908,12 @@ function onOriginalDownload() {
 }
 
 function onStageWheel(event: WheelEvent) {
+  if (editingCrop.value) cropSelection.value = editor.isCanvasBackground(event.target) ? 'canvas' : 'image'
   editor.onStageWheel(event, stageRef.value)
-  repaint()
 }
 
 function repaint() {
+  if (showOutputPreview.value) return
   editor.paintStage(canvasRef.value, stageRef.value)
 }
 
@@ -1847,9 +1924,10 @@ async function loadPreview() {
     return
   }
   if (!payload || !isImage.value) return
-  const src = resolveEditorOriginalUrl(payload)
+  // fullSrc is the gallery's active full-resolution version, including its cache key.
+  const src = payload.fullSrc.trim()
   if (!src || src.includes('/thumb/')) {
-    errorText.value = '无法获取原图地址（original/），请刷新后重试'
+    errorText.value = '无法获取当前图片的完整尺寸版本，请刷新后重试'
     return
   }
   const abs = toAbsoluteResourceUrl(src)
@@ -1963,24 +2041,12 @@ watch(
 
 watch(
   () => activeTab.value,
-  (tab, prev) => {
+  (_, prev) => {
     if (!props.open || !isImage.value) return
     if (prev === 'crop') {
       editor.resetZoom()
     }
-    if (tab === 'export') {
-      scheduleExportEstimate()
-    } else if (prev === 'export') {
-      clearExportEstimate()
-    }
     nextTick(() => repaint())
-  },
-)
-
-watch(
-  () => props.open,
-  (open) => {
-    if (!open) clearExportEstimate()
   },
 )
 
@@ -1991,10 +2057,12 @@ watch(exportQualityPercent, (pct) => {
 
 watch(
   [
+    () => props.open,
+    activeTab,
+    crop,
     exportQualityPercent,
     exportEncoding,
-    outWidthText,
-    outHeightText,
+    outputPixels,
     flipH,
     flipV,
     rotationQuarter,
@@ -2009,59 +2077,14 @@ watch(
     cropReady,
   ],
   () => {
-    if (!props.open || activeTab.value !== 'export') return
-    scheduleExportEstimate()
+    if (props.open && isImage.value && showOutputPreview.value && cropReady.value) {
+      void refreshExportPreview()
+    } else {
+      clearExportPreview()
+    }
   },
+  { flush: 'post' },
 )
-
-watch(
-  crop,
-  () => {
-    if (!props.open || activeTab.value !== 'export') return
-    scheduleExportEstimate()
-  },
-  { deep: true },
-)
-
-let outputSizeDebounce: ReturnType<typeof setTimeout> | null = null
-
-watch([outWidthText, outHeightText], (value, oldValue) => {
-  if (!props.open || !isImage.value) return
-  const [nw, nh] = value
-  const [ow, oh] = oldValue ?? ['', '']
-  let edited: 'w' | 'h' | null = null
-  if (nw !== ow) edited = 'w'
-  else if (nh !== oh) edited = 'h'
-
-  const scheduleCropSync = () => {
-    if (outputSizeDebounce) clearTimeout(outputSizeDebounce)
-    outputSizeDebounce = setTimeout(() => {
-      editor.syncCropFromSize()
-      repaint()
-    }, 280)
-  }
-
-  if (edited && editor.consumeAutoFilledOutputField(edited)) {
-    scheduleCropSync()
-    return
-  }
-
-  if (lockAspect.value && edited) {
-    editor.syncPairedOutputSize(edited)
-  }
-
-  scheduleCropSync()
-})
-
-watch(lockAspect, (locked) => {
-  if (!props.open || !isImage.value || !locked) return
-  editor.syncPairedOutputSize('w')
-  if (outputSizeDebounce) clearTimeout(outputSizeDebounce)
-  outputSizeDebounce = setTimeout(() => {
-    editor.syncCropFromSize()
-    repaint()
-  }, 280)
-})
 
 watch(
   [
@@ -2073,7 +2096,6 @@ watch(
     watermarkCustomY,
     watermarkFontSize,
     watermarkCompactness,
-    zoom,
   ],
   () => {
     if (!props.open || !isImage.value) return
@@ -2125,8 +2147,7 @@ watch(isStackLayout, () => {
 })
 
 onBeforeUnmount(() => {
-  if (outputSizeDebounce) clearTimeout(outputSizeDebounce)
-  clearExportEstimate()
+  clearExportPreview()
   stackLayoutMq?.removeEventListener('change', onStackLayoutChange)
   clearRulerGuides()
   editor.onCropPointerUp()
@@ -2265,6 +2286,7 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 }
 
 .item-edit__footer {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2273,8 +2295,6 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   border-top: 1px solid #f0f0f0;
   background: #fff;
 
-  position: sticky;
-  bottom: 0;
 }
 
 .item-edit__footer-main {
@@ -2417,25 +2437,6 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   }
 }
 
-.item-edit__link-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.item-edit__link-ext {
-  flex-shrink: 0;
-  padding: 10px 12px;
-  height: 36px;
-  display: inline-flex;
-  align-items: center;
-  border-radius: $item-edit-radius;
-  background: $item-edit-surface;
-  color: #666;
-  font-size: 12px;
-  font-family: ui-monospace, monospace;
-}
-
 .item-edit__copy-chip {
   display: block;
   width: 100%;
@@ -2460,7 +2461,6 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
 .item-edit__layer {
   position: absolute;
-  transform-origin: 0 0;
   overflow: visible;
 }
 
@@ -2707,6 +2707,10 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   gap: 6px;
 }
 
+.item-edit__ratio-presets {
+  margin-bottom: 12px;
+}
+
 .item-edit__chip-btn {
   display: inline-flex;
   align-items: center;
@@ -2919,6 +2923,25 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
 .item-edit__media-stage--file {
   max-width: 360px;
+}
+
+.item-edit__output-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 8px;
+  background: #323232;
+
+  color: #fff;
+
+  img {
+    max-width: 100%;
+    max-height: 100%;
+    background: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0 / 12px 12px;
+  }
 }
 
 .item-edit__viewport {
@@ -3232,6 +3255,14 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   transform: scaleX(-1);
 }
 
+.item-edit__canvas-zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  .ui-range-slider { width: clamp(60px, 15vw, 120px); }
+  button { cursor: pointer; }
+}
+
 .item-edit__zoom-badge {
   padding: 2px 8px;
   border: 1px solid $item-edit-border;
@@ -3279,6 +3310,17 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   overflow: visible;
 }
 
+.item-edit__stage.is-cropping {
+  cursor: grab;
+  &.is-panning { cursor: grabbing; }
+  &.is-image-selected .item-edit__canvas { outline: 1px solid #fff; }
+  &:not(.is-frame-selected) .item-edit__crop-grid { opacity: 0; }
+}
+
+.is-frame-selected .item-edit__crop-frame {
+  border-color: #fff;
+}
+
 .item-edit__crop-shade {
   position: absolute;
   inset: 0;
@@ -3307,11 +3349,12 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 }
 
 $crop-handle-stroke: 1px;
-$crop-handle-arm: 12px;
-$crop-corner-hit: 10px;
+$crop-handle-arm: 8px;
+$crop-corner-hit: 22px;
 
 .crop-handle {
   position: absolute;
+  pointer-events: auto;
   z-index: 2;
   touch-action: none;
 }
@@ -3333,8 +3376,8 @@ $crop-corner-hit: 10px;
 .crop-handle--ne,
 .crop-handle--sw,
 .crop-handle--se {
-  width: $crop-handle-arm + $crop-corner-hit;
-  height: $crop-handle-arm + $crop-corner-hit;
+  width: min(30%, $crop-corner-hit);
+  height: min(30%, $crop-corner-hit);
 
   &::before,
   &::after {
@@ -3348,13 +3391,13 @@ $crop-corner-hit: 10px;
   }
 
   &::before {
-    width: $crop-handle-arm;
+    width: min(100%, $crop-handle-arm);
     height: $crop-handle-stroke;
   }
 
   &::after {
     width: $crop-handle-stroke;
-    height: $crop-handle-arm;
+    height: min(100%, $crop-handle-arm);
   }
 
   &:hover::before,
@@ -3416,80 +3459,10 @@ $crop-corner-hit: 10px;
   }
 }
 
-.crop-handle--n,
-.crop-handle--s {
-  left: 50%;
-  width: 28px;
-  height: 12px;
-  margin-left: -14px;
-  cursor: ns-resize;
-
-  &::after {
-    content: '';
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: $crop-handle-arm;
-    height: $crop-handle-stroke;
-    border-radius: 0;
-    @extend %crop-handle-line;
-  }
-
-  &:hover::after {
-    @extend %crop-handle-line-hover;
-  }
-}
-
-.crop-handle--e,
-.crop-handle--w {
-  top: 50%;
-  width: 12px;
-  height: 28px;
-  margin-top: -14px;
-  cursor: ew-resize;
-
-  &::after {
-    content: '';
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: $crop-handle-stroke;
-    height: $crop-handle-arm;
-    border-radius: 0;
-    @extend %crop-handle-line;
-  }
-
-  &:hover::after {
-    @extend %crop-handle-line-hover;
-  }
-}
-
-.crop-handle--n {
-  top: 0;
-  margin-top: -6px;
-}
-
-.crop-handle--s {
-  bottom: 0;
-  margin-bottom: -6px;
-}
-
-.crop-handle--e {
-  right: 0;
-  margin-right: -6px;
-}
-
-.crop-handle--w {
-  left: 0;
-  margin-left: -6px;
-}
-
 // 窄屏堆叠布局（与 is-stack-layout / max-width: 960px 同步）
 .item-edit.is-stack-layout {
   grid-template-columns: 60px minmax(0, 1fr);
-  grid-template-rows: minmax(220px, 0.9fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 0.9fr) minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -3599,7 +3572,8 @@ $crop-corner-hit: 10px;
   }
 
   .item-edit__footer {
-    z-index: 2;
+    flex-wrap: wrap;
+    padding: 10px 16px 12px;
     box-shadow: 0 -6px 16px rgba(0, 0, 0, 0.05);
   }
 
@@ -3620,7 +3594,6 @@ $crop-corner-hit: 10px;
 @media (max-width: 640px) {
   .item-edit.is-stack-layout {
     grid-template-columns: 52px minmax(0, 1fr);
-    grid-template-rows: minmax(220px, 0.9fr) minmax(0, 1fr);
 
     // &:not(.is-crop-tab) {
     //   grid-template-rows: minmax(130px, 0.78fr) minmax(0, 1fr);
@@ -3630,13 +3603,6 @@ $crop-corner-hit: 10px;
     //   grid-template-rows: minmax(88px, 0.5fr) minmax(0, 1fr);
     // }
   }
-}
-
-:deep(.dialog-body) {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
 }
 
 :deep(.dialog-header) {

@@ -107,7 +107,7 @@ import {
   restoreTrashItem,
 } from '@/api/trashApi'
 import type { ApiTrashItem } from '@/api/types'
-import { useAuthStore } from '@/stores/auth'
+import { galleryCardSrc } from '@/utils/galleryMedia'
 import { useCategoryNavStore } from '@/stores/categoryNav'
 import { useMessageStore } from '@/stores/message'
 import { useGalleryItemsSyncStore } from '@/stores/galleryItemsSync'
@@ -139,7 +139,6 @@ type FolderGroup = {
   items: RecycleBinDisplayItem[]
 }
 
-const auth = useAuthStore()
 const categoryNav = useCategoryNavStore()
 const messageStore = useMessageStore()
 const galleryItemsSyncStore = useGalleryItemsSyncStore()
@@ -155,10 +154,9 @@ const items = ref<RecycleBinDisplayItem[]>([])
 const searchQuery = ref('')
 
 function mapTrashItem(it: ApiTrashItem): RecycleBinDisplayItem {
-  const url = auth.appendAccessToResourceUrl(it.url)
-  const thumb = it.thumbnailUrl ? auth.appendAccessToResourceUrl(it.thumbnailUrl) : ''
+  const url = it.url
   const liveVideoUrl = it.liveVideoUrl
-    ? auth.appendAccessToResourceUrl(it.liveVideoUrl)
+    ? it.liveVideoUrl
     : undefined
   const categoryLabel = `${it.majorName} / ${it.subName}`
   const title = (it.title ?? '').trim()
@@ -171,7 +169,7 @@ function mapTrashItem(it: ApiTrashItem): RecycleBinDisplayItem {
     id: `${it.folderKey}::${it.id}`,
     folderKey: it.folderKey,
     itemId: it.id,
-    src: thumb || url,
+    src: galleryCardSrc(it),
     fullSrc: url,
     liveVideoUrl,
     isLivePhoto: it.isLivePhoto,

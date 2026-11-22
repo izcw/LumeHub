@@ -50,6 +50,12 @@ export function isGalleryVideoUrl(url: string): boolean {
   return galleryMediaKindFromUrl(url) === 'video'
 }
 
+export function galleryCardSrc(item: { url: string; thumbnailUrl?: string; mediaKind?: string }): string {
+  const thumb = item.thumbnailUrl?.trim()
+  if (thumb && thumb !== item.url) return thumb
+  return isGalleryImageItem({ fullSrc: item.url, mediaKind: item.mediaKind }) ? '' : item.url
+}
+
 const MEDIA_KIND_LABEL = new Map<string, string>(
   GALLERY_CATEGORY_OPTIONS.map((c) => [c.id, c.label]),
 )

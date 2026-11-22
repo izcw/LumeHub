@@ -1,9 +1,8 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 	"os"
@@ -12,35 +11,36 @@ import (
 	"sync"
 	"time"
 
+	"lumehub/internal/config"
 	"lumehub/internal/model"
-	"lumehub/internal/store"
 )
 
 const (
-	cookieName   = "lumehub_session"
-	headerBearer = "Authorization"
-	sessionBytes = 32
-	defaultTTL   = 7 * 24 * time.Hour
+	cookieName           = "lumehub_session"
+	sessionBytes         = 32
+	defaultTTL           = 7 * 24 * time.Hour
+	profileCheckInterval = 15 * time.Second
 )
 
 type sessionRec struct {
-	UserID  string
-	Expires time.Time
+	mu        sync.Mutex
+	Expires   time.Time
+	Profile   *model.Account
+	nextCheck time.Time
+	check     func(context.Context) (*model.Account, error)
 }
 
-// Manager 进程内会话；优先 accounts.json 多账号，否则可用 LUMEHUB_PASSWORD 单口令兼容。
 type Manager struct {
-	mu             sync.Mutex
-	store          *store.Store
-	legacyPassword string
-	ttl            time.Duration
-	tokens         map[string]sessionRec
-	viewGrants     map[string]viewGrantRec
-	lockout        *loginLockoutStore
-	viewLockout    *viewPasswordLockoutStore
+	DuoYu      config.DuoYu
+	mu         sync.Mutex
+	ttl        time.Duration
+	tokens     map[string]*sessionRec
+	viewGrants map[string]viewGrantRec
+
+	viewLockout *viewPasswordLockoutStore
 }
 
-func New(st *store.Store, legacyPlainPassword string) *Manager {
+func New(settings config.DuoYu) *Manager {
 	ttl := defaultTTL
 	if s := strings.TrimSpace(os.Getenv("LUMEHUB_SESSION_HOURS")); s != "" {
 		if h, err := strconv.Atoi(s); err == nil && h > 0 {
@@ -48,108 +48,71 @@ func New(st *store.Store, legacyPlainPassword string) *Manager {
 		}
 	}
 	return &Manager{
-		store:          st,
-		legacyPassword: strings.TrimSpace(legacyPlainPassword),
-		ttl:            ttl,
-		tokens:         make(map[string]sessionRec),
-		lockout:        newLoginLockoutStore(),
-		viewLockout:    newViewPasswordLockoutStore(),
+		DuoYu:       settings,
+		ttl:         ttl,
+		tokens:      make(map[string]*sessionRec),
+		viewLockout: newViewPasswordLockoutStore(),
 	}
-}
-
-func (m *Manager) Configured() bool {
-	doc, err := m.store.ReadAccounts()
-	if err == nil && len(doc.Accounts) > 0 {
-		return true
-	}
-	return m.legacyPassword != ""
-}
-
-// TryLogin 多账号或兼容单口令（无 accounts 时仅校验密码，会话 userID 为 legacy）。
-func (m *Manager) TryLogin(email, password string) (userID string, ok bool) {
-	doc, err := m.store.ReadAccounts()
-	if err == nil && len(doc.Accounts) > 0 {
-		acc, err := m.store.AuthenticateAccount(email, password)
-		if err != nil || acc == nil {
-			return "", false
-		}
-		return acc.ID, true
-	}
-	if m.legacyPassword == "" {
-		return "", false
-	}
-	a := sha256.Sum256([]byte(strings.TrimSpace(password)))
-	b := sha256.Sum256([]byte(m.legacyPassword))
-	if subtle.ConstantTimeCompare(a[:], b[:]) == 1 {
-		return "legacy", true
-	}
-	return "", false
 }
 
 func (m *Manager) Valid(r *http.Request) bool {
-	if !m.Configured() {
-		return true
-	}
-	tok := m.tokenFromRequest(r)
-	if tok == "" {
-		return false
-	}
-	_, ok := m.validSession(tok)
-	return ok
+	user, _, _ := m.DuoYuSession(r)
+	return user != nil
 }
 
-func (m *Manager) ValidForResource(r *http.Request) bool {
-	if !m.Configured() {
-		return true
+func (m *Manager) CreateDuoYuSession(profile *model.Account, expires time.Time, check func(context.Context) (*model.Account, error)) (string, time.Time) {
+	if limit := time.Now().Add(m.ttl); expires.IsZero() || limit.Before(expires) {
+		expires = limit
 	}
-	if m.Valid(r) {
-		return true
-	}
-	q := strings.TrimSpace(r.URL.Query().Get("access_token"))
-	if q == "" {
-		return false
-	}
-	_, ok := m.validSession(q)
-	return ok
-}
-
-func (m *Manager) validSession(tok string) (userID string, ok bool) {
-	tok = strings.TrimSpace(tok)
-	if tok == "" {
-		return "", false
-	}
+	b := make([]byte, sessionBytes)
+	rand.Read(b)
+	token := hex.EncodeToString(b)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.gcUnlocked()
-	rec, exists := m.tokens[tok]
-	if !exists || time.Now().After(rec.Expires) {
-		return "", false
-	}
-	return rec.UserID, true
+	m.tokens[token] = &sessionRec{Profile: profile, Expires: expires, nextCheck: time.Now().Add(profileCheckInterval), check: check}
+	return token, expires
 }
 
-func (m *Manager) SessionUserID(r *http.Request) (string, bool) {
-	if !m.Configured() {
-		return "", false
+func (m *Manager) DuoYuSession(r *http.Request) (profile *model.Account, expires, nextCheck time.Time) {
+	token := m.TokenFromRequest(r)
+	m.mu.Lock()
+	rec := m.tokens[token]
+	m.mu.Unlock()
+	if rec == nil {
+		return nil, time.Time{}, time.Time{}
 	}
-	tok := m.tokenFromRequest(r)
-	if tok == "" {
-		return "", false
+	// A rotating refresh token may be consumed only once, even across parallel requests.
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if !time.Now().Before(rec.Expires) {
+		m.Invalidate(token)
+		return nil, time.Time{}, time.Time{}
 	}
-	return m.validSession(tok)
-}
-
-func (m *Manager) CreateSession(userID string) (token string, expires time.Time) {
-	b := make([]byte, sessionBytes)
-	if _, err := rand.Read(b); err != nil {
-		b = []byte("fallback-insecure-" + time.Now().String())
+	m.mu.Lock()
+	active := m.tokens[token] == rec
+	m.mu.Unlock()
+	if !active {
+		return nil, time.Time{}, time.Time{}
 	}
-	token = hex.EncodeToString(b)
-	expires = time.Now().Add(m.ttl)
+	if !time.Now().Before(rec.nextCheck) {
+		// One cancelled thumbnail request must not cancel a shared session refresh.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 6*time.Second)
+		defer cancel()
+		profile, err := rec.check(ctx)
+		if err != nil || profile == nil {
+			m.Invalidate(token)
+			return nil, time.Time{}, time.Time{}
+		}
+		rec.Profile = profile
+		rec.nextCheck = time.Now().Add(profileCheckInterval)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.tokens[token] = sessionRec{UserID: userID, Expires: expires}
-	return token, expires
+	if m.tokens[token] != rec || !time.Now().Before(rec.Expires) {
+		return nil, time.Time{}, time.Time{}
+	}
+	return rec.Profile, rec.Expires, rec.nextCheck
 }
 
 func (m *Manager) Invalidate(token string) {
@@ -161,23 +124,11 @@ func (m *Manager) Invalidate(token string) {
 	delete(m.tokens, token)
 }
 
-// InvalidateUserSessions 注销指定用户的全部会话（修改登录邮箱或密码后调用）。
-func (m *Manager) InvalidateUserSessions(userID string) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for tok, rec := range m.tokens {
-		if rec.UserID == userID {
-			delete(m.tokens, tok)
-		}
-	}
+func (m *Manager) SecureCookies() bool {
+	return strings.HasPrefix(m.DuoYu.RedirectURL, "https://") || os.Getenv("LUMEHUB_COOKIE_SECURE") == "1" || os.Getenv("LUMEHUB_COOKIE_SECURE") == "true"
 }
 
 func (m *Manager) SetSessionCookie(w http.ResponseWriter, token string, expires time.Time) {
-	sec := os.Getenv("LUMEHUB_COOKIE_SECURE") == "1" || os.Getenv("LUMEHUB_COOKIE_SECURE") == "true"
 	maxAge := int(time.Until(expires).Seconds())
 	if maxAge < 1 {
 		maxAge = 1
@@ -189,12 +140,11 @@ func (m *Manager) SetSessionCookie(w http.ResponseWriter, token string, expires 
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   sec,
+		Secure:   m.SecureCookies(),
 	})
 }
 
 func (m *Manager) ClearSessionCookie(w http.ResponseWriter) {
-	sec := os.Getenv("LUMEHUB_COOKIE_SECURE") == "1" || os.Getenv("LUMEHUB_COOKIE_SECURE") == "true"
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    "",
@@ -202,23 +152,15 @@ func (m *Manager) ClearSessionCookie(w http.ResponseWriter) {
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   sec,
+		Secure:   m.SecureCookies(),
 	})
 }
 
-func (m *Manager) tokenFromRequest(r *http.Request) string {
+func (m *Manager) TokenFromRequest(r *http.Request) string {
 	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
 		return strings.TrimSpace(c.Value)
 	}
-	h := strings.TrimSpace(r.Header.Get(headerBearer))
-	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
-		return strings.TrimSpace(h[7:])
-	}
 	return ""
-}
-
-func (m *Manager) TokenFromRequest(r *http.Request) string {
-	return m.tokenFromRequest(r)
 }
 
 func (m *Manager) gcUnlocked() {
@@ -230,17 +172,4 @@ func (m *Manager) gcUnlocked() {
 	}
 	m.initViewGrants()
 	m.gcViewGrantsUnlocked()
-}
-
-// LegacyMeUser 单口令模式下的占位用户信息。
-func LegacyMeUser() model.AccountPublic {
-	return model.AccountPublic{
-		ID:          "legacy",
-		Username:    "guest",
-		Email:       "",
-		DisplayName: "访客",
-		Avatar:      "",
-		Roles:       nil,
-		Permissions: []string{"manage_layout"},
-	}
 }

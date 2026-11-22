@@ -2,21 +2,63 @@ package auth
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
-var deviceIDPattern = regexp.MustCompile(`^[a-f0-9]{16,128}$`)
+const (
+	viewMaxFailuresBeforeLock = 5
+	viewBaseLockoutDuration   = 10 * time.Minute
+	viewLockoutMultiplier     = 6
+)
+
+type viewLockoutRec struct {
+	FailedAttempts int
+	LockoutLevel   int
+	LockedUntil    time.Time
+}
 
 type viewPasswordLockoutStore struct {
-	inner *loginLockoutStore
+	mu   sync.Mutex
+	recs map[string]*viewLockoutRec
 }
 
 func newViewPasswordLockoutStore() *viewPasswordLockoutStore {
-	return &viewPasswordLockoutStore{inner: newLoginLockoutStore()}
+	return &viewPasswordLockoutStore{recs: make(map[string]*viewLockoutRec)}
 }
+
+func viewLockoutDuration(level int) time.Duration {
+	if level < 0 {
+		level = 0
+	}
+	mult := 1
+	for i := 0; i < level; i++ {
+		mult *= viewLockoutMultiplier
+	}
+	return time.Duration(mult) * viewBaseLockoutDuration
+}
+
+func formatLockoutWait(d time.Duration) string {
+	if d < time.Minute {
+		return "1 分钟"
+	}
+	mins := int(math.Ceil(d.Minutes()))
+	if mins < 60 {
+		return fmt.Sprintf("%d 分钟", mins)
+	}
+	hours := mins / 60
+	rem := mins % 60
+	if rem == 0 {
+		return fmt.Sprintf("%d 小时", hours)
+	}
+	return fmt.Sprintf("%d 小时 %d 分钟", hours, rem)
+}
+
+var deviceIDPattern = regexp.MustCompile(`^[a-f0-9]{16,128}$`)
 
 func viewPasswordLockoutMessage(wait time.Duration) string {
 	return fmt.Sprintf("查看密码失败次数过多，请 %s 后重试", formatLockoutWait(wait))
@@ -42,11 +84,8 @@ func NormalizeDeviceID(raw string) string {
 
 // ViewUnlockActorKey 已登录用用户 ID，未登录用设备 ID。
 func (m *Manager) ViewUnlockActorKey(r *http.Request, deviceID string) string {
-	if uid, ok := m.SessionUserID(r); ok {
-		uid = strings.TrimSpace(uid)
-		if uid != "" {
-			return "u:" + uid
-		}
+	if user, _, _ := m.DuoYuSession(r); user != nil {
+		return "u:" + user.ID
 	}
 	if id := NormalizeDeviceID(deviceID); id != "" {
 		return "d:" + id
@@ -60,9 +99,9 @@ func (s *viewPasswordLockoutStore) check(folderKey, actorKey string) (blocked bo
 		return false, ""
 	}
 	now := time.Now()
-	s.inner.mu.Lock()
-	defer s.inner.mu.Unlock()
-	rec := s.inner.recs[key]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.recs[key]
 	if rec == nil || rec.LockedUntil.IsZero() || !now.Before(rec.LockedUntil) {
 		return false, ""
 	}
@@ -75,12 +114,12 @@ func (s *viewPasswordLockoutStore) recordFailure(folderKey, actorKey string) (bl
 		return false, ""
 	}
 	now := time.Now()
-	s.inner.mu.Lock()
-	defer s.inner.mu.Unlock()
-	rec := s.inner.recs[key]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.recs[key]
 	if rec == nil {
-		rec = &loginLockoutRec{}
-		s.inner.recs[key] = rec
+		rec = &viewLockoutRec{}
+		s.recs[key] = rec
 	}
 	if !rec.LockedUntil.IsZero() && now.Before(rec.LockedUntil) {
 		return true, viewPasswordLockoutMessage(rec.LockedUntil.Sub(now))
@@ -89,10 +128,10 @@ func (s *viewPasswordLockoutStore) recordFailure(folderKey, actorKey string) (bl
 		rec.LockedUntil = time.Time{}
 	}
 	rec.FailedAttempts++
-	if rec.FailedAttempts < loginMaxFailuresBeforeLock {
+	if rec.FailedAttempts < viewMaxFailuresBeforeLock {
 		return false, ""
 	}
-	wait := loginLockoutDuration(rec.LockoutLevel)
+	wait := viewLockoutDuration(rec.LockoutLevel)
 	rec.LockedUntil = now.Add(wait)
 	rec.LockoutLevel++
 	rec.FailedAttempts = 0
@@ -104,9 +143,9 @@ func (s *viewPasswordLockoutStore) recordSuccess(folderKey, actorKey string) {
 	if key == "" {
 		return
 	}
-	s.inner.mu.Lock()
-	defer s.inner.mu.Unlock()
-	delete(s.inner.recs, key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.recs, key)
 }
 
 // CheckViewPasswordLockout 检查该用户/设备在指定相册是否处于查看密码锁定状态。

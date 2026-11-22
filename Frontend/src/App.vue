@@ -10,13 +10,9 @@ import { onMounted } from 'vue'
 import GlobalOverlays from '@/components/modals/GlobalOverlays.vue'
 import NavAddModal from '@/components/modals/NavAddModal.vue'
 import SettingsModal from '@/components/modals/SettingsModal.vue'
-import { useAuthStore } from '@/stores/auth'
 import { useCategoryNavStore } from '@/stores/categoryNav'
 
 onMounted(() => {
-  const auth = useAuthStore()
-  auth.applyStoredToken()
-  void auth.refreshStatus()
   void useCategoryNavStore().fetchFromServer()
 })
 </script>

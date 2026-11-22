@@ -1,6 +1,6 @@
 import { http } from '@/api/http'
 import { parseApiErrorMessage } from '@/utils/apiError'
-import type { ApiAccountPublic, ApiCategoriesDoc, ApiStorageStatus } from '@/api/types'
+import type { ApiCategoriesDoc, ApiStorageStatus } from '@/api/types'
 
 export type CategoryVisibilityPatch = {
   scope: 'major' | 'sub'
@@ -28,45 +28,6 @@ export type CategorySubMajorPatch = {
   majorId: number
   subId: number
   targetMajorId: number
-}
-
-export async function fetchAuthAccounts(): Promise<ApiAccountPublic[]> {
-  const { data } = await http.get<ApiAccountPublic[]>('/api/auth/accounts')
-  return data
-}
-
-export async function patchAuthAccount(
-  id: string,
-  body: {
-    displayName: string
-    email: string
-    roles: string[]
-    permissions: string[]
-    currentPassword?: string
-    newPassword?: string
-  },
-): Promise<ApiAccountPublic> {
-  try {
-    const { data } = await http.patch<ApiAccountPublic>(`/api/auth/accounts/${encodeURIComponent(id)}`, body)
-    return data
-  } catch (e) {
-    throw new Error(parseApiErrorMessage(e, '保存失败'))
-  }
-}
-
-export async function postAuthAccount(body: {
-  displayName: string
-  email: string
-  password: string
-  roles: string[]
-  permissions: string[]
-}): Promise<ApiAccountPublic> {
-  const { data } = await http.post<ApiAccountPublic>('/api/auth/accounts', body)
-  return data
-}
-
-export async function deleteAuthAccount(id: string): Promise<void> {
-  await http.delete(`/api/auth/accounts/${encodeURIComponent(id)}`)
 }
 
 export async function patchCategoriesVisibility(

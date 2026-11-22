@@ -76,7 +76,7 @@
           "id": 10,
           "sort": 4,
           "name": "WorkBee",
-          "folderKey": "aivra",
+          "folderKey": "workbee",
           "layout": {
             "mode": "grid",
             "columns": "auto",

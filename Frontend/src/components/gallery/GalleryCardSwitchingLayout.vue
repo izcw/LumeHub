@@ -2,9 +2,11 @@
   <section
     ref="stageRef"
     class="card-switching"
-    :class="{ 'is-dragging': gestureAxis === 'horizontal' }"
+    :class="{ 'is-dragging': gestureAxis === 'horizontal', 'is-preview': preview }"
+    :inert="preview"
+    :aria-hidden="preview || undefined"
     aria-label="卡牌切换"
-    tabindex="0"
+    :tabindex="preview ? undefined : 0"
     @keydown.left.prevent="previous"
     @keydown.right.prevent="next"
     @pointerdown="onPointerDown"
@@ -13,6 +15,7 @@
     @pointercancel="onPointerCancel"
   >
     <button
+      v-if="!preview"
       class="card-switching__arrow viewer-nav viewer-prev"
       type="button"
       :disabled="activeIndex === 0 || buttonAnimating"
@@ -52,6 +55,7 @@
       </div>
     </div>
     <button
+      v-if="!preview"
       class="card-switching__arrow viewer-nav viewer-next"
       type="button"
       :disabled="activeIndex === items.length - 1 || buttonAnimating"
@@ -61,17 +65,18 @@
       @pointerup.stop
       @click="next"
     ><img src="@/assets/icon/left.svg" alt="" aria-hidden="true" /></button>
-    <p class="card-switching__counter">{{ activeIndex + 1 }} / {{ items.length }}</p>
+    <p v-if="!preview" class="card-switching__counter">{{ activeIndex + 1 }} / {{ items.length }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import GalleryCardItem from '@/components/gallery/GalleryCardItem.vue'
 import type { GalleryDisplayItem, GalleryItemStyleFn } from '@/components/gallery/types'
 
 const props = defineProps<{
   items: GalleryDisplayItem[]
+  preview?: boolean
   showAdminActions?: boolean
   galleryFolderKey?: string
   getItemStyle?: GalleryItemStyleFn
@@ -104,6 +109,8 @@ const TOUCH_DIRECTION_LOCK_PX = 8
 const DIRECTION_LOCK_RATIO = 1.15
 const SWIPE_THRESHOLD_RATIO = 3 / 5
 let suppressCardClickUntil = 0
+let switchTimer: number | undefined
+onUnmounted(() => window.clearTimeout(switchTimer))
 const visibleItems = computed(() =>
   props.items
     .map((item, index) => ({ item, index }))
@@ -113,10 +120,25 @@ const visibleItems = computed(() =>
 watch(
   () => props.items.map((item) => item.id).join('|'),
   () => {
+    window.clearTimeout(switchTimer)
+    buttonAnimating.value = false
     activeIndex.value = 0
     dragOffset.value = 0
   },
 )
+
+watch(() => props.preview && props.items.length > 1, (enabled, _, onCleanup) => {
+  if (!enabled) return
+  let direction: 1 | -1 = 1
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const timer = window.setInterval(() => {
+    if (document.hidden || reducedMotion.matches) return
+    if (activeIndex.value === 0) direction = 1
+    if (activeIndex.value === props.items.length - 1) direction = -1
+    animateButtonSwitch(direction)
+  }, 3000)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
 
 function next() {
   animateButtonSwitch(1)
@@ -131,7 +153,7 @@ function animateButtonSwitch(direction: 1 | -1) {
   buttonAnimating.value = true
   const threshold = getSwipeThreshold()
   dragOffset.value = direction === 1 ? -threshold : threshold
-  window.setTimeout(() => {
+  switchTimer = window.setTimeout(() => {
     activeIndex.value += direction
     dragOffset.value = 0
     buttonAnimating.value = false
@@ -228,7 +250,7 @@ function clearPointerGesture() {
   pointerCaptured.value = false
 }
 function getSwipeThreshold() {
-  return (deckRef.value?.getBoundingClientRect().width ?? 360) * SWIPE_THRESHOLD_RATIO
+  return (deckRef.value?.clientWidth ?? 360) * SWIPE_THRESHOLD_RATIO
 }
 function resetDragWithAnimation() {
   const currentOffset = dragOffset.value
@@ -240,7 +262,7 @@ function resetDragWithAnimation() {
 function stackStyle(index: number) {
   const relative = index - activeIndex.value
   const drag = dragOffset.value
-  const deckWidth = deckRef.value?.getBoundingClientRect().width ?? 360
+  const deckWidth = deckRef.value?.clientWidth ?? 360
   const threshold = deckWidth * SWIPE_THRESHOLD_RATIO
   const dragProgress = Math.min(1, Math.abs(drag) / threshold)
   if (relative !== 0) {
@@ -441,6 +463,18 @@ function stackStyle(index: number) {
 
 .card-switching__arrow:disabled { opacity: 0.22; cursor: default; }
 .card-switching__counter { grid-column: 1; margin: 8px 0 0; text-align: center; color: #555; font-size: 13px; }
+
+.card-switching.is-preview {
+  padding: 6px 0;
+  pointer-events: none;
+
+  .card-switching__deck {
+    // Scale the complete deck, including offsets, corners and animation distances.
+    width: 420px;
+    max-width: none;
+    zoom: var(--preview-deck-scale, 0.28);
+  }
+}
 
 @media (max-width: 640px) {
   .card-switching {

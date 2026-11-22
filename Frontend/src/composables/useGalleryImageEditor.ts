@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowReactive, type Ref } from 'vue'
 
 export type CropRect = { x: number; y: number; w: number; h: number }
 
@@ -117,14 +117,23 @@ export function isExportPresetActive(
   return encoding === 'jpeg'
 }
 
-export function useGalleryImageEditor() {
+export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
   const sourceImg = ref<HTMLImageElement | null>(null)
   const cropReady = ref(false)
   const crop = ref<CropRect>({ x: 0, y: 0, w: 1, h: 1 })
-  const baseDisplay = ref({ w: 0, h: 0, offsetX: 0, offsetY: 0 })
-  const lockAspect = ref(true)
-  const outWidthText = ref('')
-  const outHeightText = ref('')
+  type FrameSize = { w: number; h: number }
+  const presetFrame = ref<FrameSize | null>(null)
+  const canvasZoomPercent = ref(100)
+  const fittedDisplay = ref({ w: 0, h: 0, offsetX: 0, offsetY: 0 })
+  const baseDisplay = computed(() => {
+    const fit = fittedDisplay.value
+    const scale = editingCrop.value ? canvasZoomPercent.value / 100 : 1
+    const w = fit.w * scale
+    const h = fit.h * scale
+    return { w, h, offsetX: fit.offsetX + (fit.w - w) / 2, offsetY: fit.offsetY + (fit.h - h) / 2 }
+  })
+
+  const lockCropAspect = ref(true)
   const flipH = ref(false)
   const flipV = ref(false)
   const rotationQuarter = ref(0)
@@ -148,7 +157,7 @@ export function useGalleryImageEditor() {
 
   const LAYER_TRANSFORM_MS = 280
 
-  type CropDragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'
+  type CropDragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se'
 
   let cropDrag:
     | {
@@ -156,17 +165,26 @@ export function useGalleryImageEditor() {
         startX: number
         startY: number
         base: CropRect
+        recorded: boolean
       }
     | null = null
 
-  let panDrag: { startX: number; startY: number; basePanX: number; basePanY: number } | null = null
+  let panDrag: {
+    startX: number; startY: number; basePanX: number; basePanY: number
+    canvas: boolean
+    recorded: boolean
+  } | null = null
+  let lastCropWheel = -Infinity
 
-  const stagePointers = new Map<number, { x: number; y: number }>()
+  const stagePointers = shallowReactive(new Map<number, { x: number; y: number }>())
+  let firstPointerOnCanvas = false
   let pinchSession: {
+    canvas: boolean
     startDist: number
     startZoom: number
     anchorX: number
     anchorY: number
+    recorded: boolean
   } | null = null
 
   let pendingCropTouch: {
@@ -179,16 +197,13 @@ export function useGalleryImageEditor() {
 
   const CROP_TOUCH_MOVE_THRESHOLD = 8
   const PAN_SNAP_THRESHOLD_RELEASE = 40
-  let sizeCropSyncLock = false
-  let pairingOutputLock = false
-  /** 标记即将由联动写入的字段，避免 watch 再次反算 */
-  let autoFillingOutput: 'w' | 'h' | null = null
 
   type EditorSnapshot = {
     crop: CropRect
-    lockAspect: boolean
-    outWidthText: string
-    outHeightText: string
+    cropView?: { zoom: number; x: number; y: number }
+    lockCropAspect: boolean
+    presetFrame: FrameSize | null
+    canvasZoomPercent: number
     flipH: boolean
     flipV: boolean
     rotationQuarter: number
@@ -210,9 +225,10 @@ export function useGalleryImageEditor() {
   function captureSnapshot(): EditorSnapshot {
     return {
       crop: { ...crop.value },
-      lockAspect: lockAspect.value,
-      outWidthText: outWidthText.value,
-      outHeightText: outHeightText.value,
+      cropView: editingCrop.value ? { zoom: zoom.value, x: panX.value, y: panY.value } : undefined,
+      lockCropAspect: lockCropAspect.value,
+      presetFrame: presetFrame.value,
+      canvasZoomPercent: canvasZoomPercent.value,
       flipH: flipH.value,
       flipV: flipV.value,
       rotationQuarter: rotationQuarter.value,
@@ -230,9 +246,15 @@ export function useGalleryImageEditor() {
   function applySnapshot(snapshot: EditorSnapshot) {
     applyingHistory = true
     crop.value = { ...snapshot.crop }
-    lockAspect.value = snapshot.lockAspect
-    outWidthText.value = snapshot.outWidthText
-    outHeightText.value = snapshot.outHeightText
+    if (editingCrop.value) {
+      zoom.value = snapshot.cropView?.zoom ?? 1
+      panX.value = snapshot.cropView?.x ?? 0
+      panY.value = snapshot.cropView?.y ?? 0
+    }
+    lastCropWheel = -Infinity
+    lockCropAspect.value = snapshot.lockCropAspect
+    presetFrame.value = snapshot.presetFrame
+    canvasZoomPercent.value = snapshot.canvasZoomPercent
     flipH.value = snapshot.flipH
     flipV.value = snapshot.flipV
     rotationQuarter.value = snapshot.rotationQuarter
@@ -257,6 +279,7 @@ export function useGalleryImageEditor() {
   }
 
   function recordEditHistory() {
+    lastCropWheel = -Infinity
     if (applyingHistory) return
     historyPast.value.push(captureSnapshot())
     if (historyPast.value.length > EDIT_HISTORY_LIMIT) {
@@ -288,13 +311,12 @@ export function useGalleryImageEditor() {
 
   /** 选框在图层内定位，与 canvas 同坐标系，随缩放/平移一致 */
   const cropBoxStyle = computed(() => {
-    const d = baseDisplay.value
     const c = crop.value
     return {
-      left: `${c.x * d.w}px`,
-      top: `${c.y * d.h}px`,
-      width: `${c.w * d.w}px`,
-      height: `${c.h * d.h}px`,
+      left: `${c.x * 100}%`,
+      top: `${c.y * 100}%`,
+      width: `${c.w * 100}%`,
+      height: `${c.h * 100}%`,
     }
   })
 
@@ -303,10 +325,8 @@ export function useGalleryImageEditor() {
     return {
       left: `${d.offsetX + panX.value}px`,
       top: `${d.offsetY + panY.value}px`,
-      width: `${d.w}px`,
-      height: `${d.h}px`,
-      transform: `scale(${zoom.value})`,
-      transformOrigin: '0 0',
+      width: `${d.w * zoom.value}px`,
+      height: `${d.h * zoom.value}px`,
     }
   })
 
@@ -366,13 +386,21 @@ export function useGalleryImageEditor() {
     return `${w} × ${h} px`
   })
 
-  const cropSizeText = computed(() => {
+  const sourcePixels = computed(() => {
     const img = sourceImg.value
-    if (!img) return '—'
-    const { w, h } = effectiveNaturalSize(img, rotationQuarter.value)
-    const c = crop.value
-    return `${Math.max(1, Math.round(w * c.w))} × ${Math.max(1, Math.round(h * c.h))} px`
+    return img ? effectiveNaturalSize(img, rotationQuarter.value) : null
   })
+  const cropPixels = computed(() => {
+    if (!sourcePixels.value) return null
+    if (presetFrame.value) return presetFrame.value
+    const { w, h } = sourcePixels.value
+    return {
+      w: Math.max(1, Math.round(w * crop.value.w)),
+      h: Math.max(1, Math.round(h * crop.value.h)),
+    }
+  })
+  const cropSizeText = computed(() => cropPixels.value
+    ? `${cropPixels.value.w} × ${cropPixels.value.h} px` : '—')
 
   function effectiveNaturalSize(img: HTMLImageElement, quarter: number) {
     if (quarter % 2 === 1) {
@@ -405,9 +433,11 @@ export function useGalleryImageEditor() {
   }
 
   function resetTransformState() {
+    lockCropAspect.value = true
+    lastCropWheel = -Infinity
     crop.value = { x: 0, y: 0, w: 1, h: 1 }
-    outWidthText.value = ''
-    outHeightText.value = ''
+    presetFrame.value = null
+    canvasZoomPercent.value = 100
     flipH.value = false
     flipV.value = false
     rotationQuarter.value = 0
@@ -456,29 +486,26 @@ export function useGalleryImageEditor() {
 
   function paintStage(canvas: HTMLCanvasElement | null, stage: HTMLElement | null) {
     const img = sourceImg.value
-    if (!canvas || !stage || !img) return
+    const pixels = sourcePixels.value
+    if (!canvas || !stage || !img || !pixels) return
 
     const pad = 16
     const maxW = Math.max(1, stage.clientWidth - pad)
     const maxH = Math.max(1, stage.clientHeight - pad)
-    const { w: effNatW, h: effNatH } = effectiveNaturalSize(img, rotationQuarter.value)
-    const ratio = effNatW / effNatH
-    let fitW = maxW
-    let fitH = fitW / ratio
-    if (fitH > maxH) {
-      fitH = maxH
-      fitW = fitH * ratio
-    }
-    baseDisplay.value = {
+    const fit = Math.min(maxW / pixels.w, maxH / pixels.h)
+    const fitW = pixels.w * fit
+    const fitH = pixels.h * fit
+    fittedDisplay.value = {
       w: fitW,
       h: fitH,
       offsetX: (stage.clientWidth - fitW) / 2,
       offsetY: (stage.clientHeight - fitH) / 2,
     }
-
+    enforceMinZoom()
+    clampPanToCoverCrop()
     const previewMax = 8192
-    let bufW = effNatW
-    let bufH = effNatH
+    let bufW = pixels.w
+    let bufH = pixels.h
     if (bufW > previewMax || bufH > previewMax) {
       const scale = previewMax / Math.max(bufW, bufH)
       bufW = Math.max(1, Math.round(bufW * scale))
@@ -501,13 +528,35 @@ export function useGalleryImageEditor() {
       flipV.value,
     )
     drawWatermark(ctx, bufW, bufH)
-    enforceMinZoom()
-    clampPanToCoverCrop()
   }
 
   function stagePointFromClient(stage: HTMLElement, clientX: number, clientY: number) {
     const rect = stage.getBoundingClientRect()
     return { x: clientX - rect.left, y: clientY - rect.top }
+  }
+
+  // Keep the frame stationary on screen and map it back into the transformed image.
+  function moveImageUnderCrop(requestedZoom: number, anchorX: number, anchorY: number,
+    dx: number, dy: number, startHistory: boolean): boolean {
+    const d = baseDisplay.value
+    if (!cropReady.value || d.w <= 0 || d.h <= 0) return false
+    const c = crop.value
+    const oldZoom = zoom.value
+    const z = Math.min(6, Math.max(requestedZoom, oldZoom * Math.max(c.w, c.h)))
+    const scale = z / oldZoom
+    const w = Math.min(1, c.w / scale)
+    const h = Math.min(1, c.h / scale)
+    const shiftX = dx + (anchorX - d.offsetX - panX.value) * (1 - scale)
+    const shiftY = dy + (anchorY - d.offsetY - panY.value) * (1 - scale)
+    const x = Math.max(0, Math.min(1 - w, c.x / scale - shiftX / (d.w * z)))
+    const y = Math.max(0, Math.min(1 - h, c.y / scale - shiftY / (d.h * z)))
+    if (x === c.x && y === c.y && z === oldZoom) return false
+    if (startHistory) recordEditHistory()
+    panX.value += d.w * (c.x * oldZoom - x * z)
+    panY.value += d.h * (c.y * oldZoom - y * z)
+    zoom.value = z
+    crop.value = { x, y, w, h }
+    return true
   }
 
   function applyZoomAtStagePoint(
@@ -559,9 +608,9 @@ export function useGalleryImageEditor() {
     const pending = pendingCropTouch
     window.removeEventListener('pointermove', onPendingCropPointerMove)
     pendingCropTouch = null
-    recordEditHistory()
     cropDrag = {
       mode: pending.mode,
+      recorded: false,
       startX: pending.startX,
       startY: pending.startY,
       base: { ...pending.base },
@@ -589,7 +638,11 @@ export function useGalleryImageEditor() {
     }
   }
 
-  function beginPinchSession(stage: HTMLElement) {
+  function isCanvasBackground(target: EventTarget | null) {
+    return target instanceof Element && !target.closest('.item-edit__layer')
+  }
+
+  function beginPinchSession() {
     const pts = [...stagePointers.values()]
     const p0 = pts[0]
     const p1 = pts[1]
@@ -599,10 +652,12 @@ export function useGalleryImageEditor() {
     onStagePanPointerUp()
     const dist = Math.max(1, pointerPairDistance(p0, p1))
     pinchSession = {
+      canvas: firstPointerOnCanvas,
       startDist: dist,
-      startZoom: zoom.value,
+      startZoom: firstPointerOnCanvas ? canvasZoomPercent.value : zoom.value,
       anchorX: (p0.x + p1.x) / 2,
       anchorY: (p0.y + p1.y) / 2,
+      recorded: false,
     }
   }
 
@@ -611,11 +666,23 @@ export function useGalleryImageEditor() {
     if (!stage) return
     const factor = event.deltaY > 0 ? 0.92 : 1.08
     const { x: mx, y: my } = stagePointFromClient(stage, event.clientX, event.clientY)
+    if (editingCrop.value) {
+      if (isCanvasBackground(event.target)) {
+        const step = Math.max(1, Math.round(canvasZoomPercent.value * 0.08))
+        setCanvasZoom(canvasZoomPercent.value + (factor > 1 ? step : -step),
+          mx - stage.clientWidth / 2, my - stage.clientHeight / 2)
+        return
+      }
+      const now = performance.now()
+      if (moveImageUnderCrop(zoom.value * factor, mx, my, 0, 0, now - lastCropWheel > 250)) lastCropWheel = now
+      return
+    }
     setStageZoom(stage, zoom.value * factor, mx, my)
   }
 
   function onStagePointerCaptureDown(event: PointerEvent, stage: HTMLElement | null) {
     if (!stage) return
+    if (!stagePointers.size) firstPointerOnCanvas = editingCrop.value && isCanvasBackground(event.target)
     stagePointers.set(event.pointerId, stagePointFromClient(stage, event.clientX, event.clientY))
     try {
       stage.setPointerCapture(event.pointerId)
@@ -623,7 +690,7 @@ export function useGalleryImageEditor() {
       /* ignore */
     }
     if (stagePointers.size === 2) {
-      beginPinchSession(stage)
+      beginPinchSession()
       event.preventDefault()
       event.stopPropagation()
     }
@@ -642,7 +709,21 @@ export function useGalleryImageEditor() {
     if (p0 === undefined || p1 === undefined) return
     const dist = pointerPairDistance(p0, p1)
     const scale = dist / pinchSession.startDist
-    setStageZoom(stage, pinchSession.startZoom * scale, pinchSession.anchorX, pinchSession.anchorY)
+    if (editingCrop.value) {
+      const x = (p0.x + p1.x) / 2
+      const y = (p0.y + p1.y) / 2
+      if (pinchSession.canvas) {
+        setCanvasZoom(pinchSession.startZoom * scale,
+          pinchSession.anchorX - stage.clientWidth / 2, pinchSession.anchorY - stage.clientHeight / 2)
+        panX.value += x - pinchSession.anchorX
+        panY.value += y - pinchSession.anchorY
+      } else if (moveImageUnderCrop(pinchSession.startZoom * scale, pinchSession.anchorX, pinchSession.anchorY,
+        x - pinchSession.anchorX, y - pinchSession.anchorY, !pinchSession.recorded)) pinchSession.recorded = true
+      pinchSession.anchorX = x
+      pinchSession.anchorY = y
+    } else {
+      setStageZoom(stage, pinchSession.startZoom * scale, pinchSession.anchorX, pinchSession.anchorY)
+    }
     event.preventDefault()
   }
 
@@ -660,6 +741,10 @@ export function useGalleryImageEditor() {
     }
     if (stagePointers.size === 0) {
       onStagePanPointerUp(event)
+      if (event.type === 'pointercancel') {
+        clearPendingCropTouch()
+        cancelCropDrag()
+      }
     }
   }
 
@@ -669,6 +754,14 @@ export function useGalleryImageEditor() {
     clearPendingCropTouch()
     cancelCropDrag()
     onStagePanPointerUp()
+  }
+
+  function setCanvasZoom(percent: number, anchorOffsetX = 0, anchorOffsetY = 0) {
+    const next = Math.max(1, Math.min(400, Math.round(percent)))
+    const ratio = next / canvasZoomPercent.value
+    panX.value = panX.value * ratio + anchorOffsetX * (1 - ratio)
+    panY.value = panY.value * ratio + anchorOffsetY * (1 - ratio)
+    canvasZoomPercent.value = next
   }
 
   function resetZoom() {
@@ -764,12 +857,6 @@ export function useGalleryImageEditor() {
     ctx.restore()
   }
 
-  function parsePositiveInt(raw: string): number | null {
-    const n = Number.parseInt(raw.trim(), 10)
-    if (!Number.isFinite(n) || n <= 0) return null
-    return n
-  }
-
   function hasEdits(): boolean {
     const cropChanged =
       crop.value.x > 0.001 ||
@@ -781,62 +868,42 @@ export function useGalleryImageEditor() {
       flipH.value ||
       flipV.value ||
       rotationQuarter.value !== 0 ||
-      outWidthText.value.trim() !== '' ||
-      outHeightText.value.trim() !== '' ||
+      presetFrame.value !== null ||
       watermarkText.value.trim() !== ''
     )
   }
 
-  async function renderEditedBlob(): Promise<Blob | null> {
+  function paintOutput(canvas: HTMLCanvasElement, maxEdge = Infinity): boolean {
     const img = sourceImg.value
-    if (!img) return null
+    if (!img) return false
     const { w: effNatW, h: effNatH } = effectiveNaturalSize(img, rotationQuarter.value)
     const c = crop.value
-    const srcW = Math.max(1, Math.round(effNatW * c.w))
-    const srcH = Math.max(1, Math.round(effNatH * c.h))
-    let outW = parsePositiveInt(outWidthText.value) ?? srcW
-    let outH = parsePositiveInt(outHeightText.value) ?? srcH
-    if (lockAspect.value) {
-      const ratio = srcW / srcH
-      if (parsePositiveInt(outWidthText.value) != null && parsePositiveInt(outHeightText.value) == null) {
-        outH = Math.max(1, Math.round(outW / ratio))
-      } else if (parsePositiveInt(outHeightText.value) != null && parsePositiveInt(outWidthText.value) == null) {
-        outW = Math.max(1, Math.round(outH * ratio))
-      }
-    }
-
-    const oriented = document.createElement('canvas')
-    oriented.width = effNatW
-    oriented.height = effNatH
-    const octx = oriented.getContext('2d')
-    if (!octx) return null
-    drawSourceWithTransforms(
-      octx,
-      img,
-      effNatW,
-      effNatH,
-      rotationQuarter.value,
-      flipH.value,
-      flipV.value,
-    )
-
-    const canvas = document.createElement('canvas')
-    canvas.width = outW
-    canvas.height = outH
+    const out = cropPixels.value
+    if (!out) return false
+    const { w: outW, h: outH } = out
+    const scale = Math.min(1, maxEdge / Math.max(outW, outH))
+    canvas.width = Math.max(1, Math.round(outW * scale))
+    canvas.height = Math.max(1, Math.round(outH * scale))
     const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    ctx.drawImage(
-      oriented,
-      c.x * effNatW,
-      c.y * effNatH,
-      srcW,
-      srcH,
-      0,
-      0,
-      outW,
-      outH,
-    )
+    if (!ctx) return false
+    ctx.scale(canvas.width / outW, canvas.height / outH)
+    if (exportEncoding.value === 'jpeg') {
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, outW, outH)
+    }
+    ctx.imageSmoothingQuality = 'high'
+    ctx.save()
+    ctx.scale(outW / (effNatW * c.w), outH / (effNatH * c.h))
+    ctx.translate(-c.x * effNatW, -c.y * effNatH)
+    drawSourceWithTransforms(ctx, img, effNatW, effNatH, rotationQuarter.value, flipH.value, flipV.value)
+    ctx.restore()
     drawWatermark(ctx, outW, outH)
+    return true
+  }
+
+  async function renderEditedBlob(): Promise<Blob | null> {
+    const canvas = document.createElement('canvas')
+    if (!paintOutput(canvas)) return null
     const percent = exportQualityPercent.value
     if (usePngLosslessExport(exportEncoding.value)) {
       return new Promise<Blob | null>((resolve) => {
@@ -849,15 +916,10 @@ export function useGalleryImageEditor() {
     })
   }
 
-  async function estimateEditedBlobSize(): Promise<number | null> {
-    const blob = await renderEditedBlob()
-    return blob?.size ?? null
-  }
-
   async function buildEditedFile(filenameHint: string): Promise<File | null> {
+    const encoding = exportEncoding.value
     const blob = await renderEditedBlob()
     if (!blob) return null
-    const encoding = exportEncoding.value
     const name = resolveEditedExportFilename(filenameHint, encoding)
     const mime = exportMimeFromEncoding(encoding)
     return new File([blob], name, { type: mime })
@@ -865,46 +927,78 @@ export function useGalleryImageEditor() {
 
   function resetCropInternal() {
     crop.value = { x: 0, y: 0, w: 1, h: 1 }
-    syncSizeFromCrop()
     enforceMinZoom()
     clampPanToCoverCrop()
   }
 
   function resetCrop() {
     recordEditHistory()
+    presetFrame.value = null
+    canvasZoomPercent.value = 100
+    flipH.value = false
+    flipV.value = false
+    rotationQuarter.value = 0
+    lockCropAspect.value = true
     resetCropInternal()
+    resetZoom()
   }
 
-  function applyCropAspect(ratio: number) {
-    const img = sourceImg.value
-    if (!img || ratio <= 0) return
-    const { w: effNatW, h: effNatH } = effectiveNaturalSize(img, rotationQuarter.value)
-    const imgRatio = effNatW / effNatH
-    let w = 1
-    let h = 1
-    let x = 0
-    let y = 0
-    if (imgRatio > ratio) {
-      h = 1
-      w = ratio / imgRatio
-      x = (1 - w) / 2
-    } else {
-      w = 1
-      h = imgRatio / ratio
-      y = (1 - h) / 2
-    }
-    crop.value = clampCrop({ x, y, w, h })
-    syncSizeFromCrop()
+  function setCropExtent(w: number, h: number) {
+    const prev = crop.value
+    const x = Math.max(0, Math.min(1 - w, prev.x + (prev.w - w) / 2))
+    const y = Math.max(0, Math.min(1 - h, prev.y + (prev.h - h) / 2))
+    crop.value = { x, y, w, h }
     enforceMinZoom()
     clampPanToCoverCrop()
   }
 
-  function applyPreset(preset: SizePreset) {
+  function setCropAspect(ratio: number) {
+    const src = sourcePixels.value
+    if (!src) return
+    const fraction = ratio / (src.w / src.h)
+    setCropExtent(Math.min(1, fraction), Math.min(1, 1 / fraction))
+    lockCropAspect.value = true
+  }
+
+  function applyCropAspect(ratio: number) {
+    if (!sourcePixels.value || !Number.isFinite(ratio) || ratio <= 0) return
     recordEditHistory()
-    outWidthText.value = String(preset.width)
-    outHeightText.value = String(preset.height)
-    lockAspect.value = true
-    applyCropAspect(preset.width / preset.height)
+    presetFrame.value = null
+    setCropAspect(ratio)
+  }
+
+  function setCropDimension(axis: 'w' | 'h', value: number, startHistory: boolean) {
+    const src = sourcePixels.value
+    if (!src || !Number.isInteger(value) || value < 1 || value > src[axis]) return false
+    const other = axis === 'w' ? 'h' : 'w'
+    const extent = { w: crop.value.w, h: crop.value.h }
+    extent[axis] = value / src[axis]
+    if (lockCropAspect.value) extent[other] *= extent[axis] / crop.value[axis]
+    if (extent[other] > 1 + 1e-10) return false
+    if (startHistory) recordEditHistory()
+    presetFrame.value = null
+    setCropExtent(Math.min(1, extent.w), Math.min(1, extent.h))
+    return true
+  }
+
+  function centerPresetFrame(size: FrameSize) {
+    const src = sourcePixels.value
+    if (!src) return
+    // If the source is smaller, sample the largest area that fills the preset.
+    const sampleScale = Math.min(1, src.w / size.w, src.h / size.h)
+    const w = Math.min(1, size.w * sampleScale / src.w)
+    const h = Math.min(1, size.h * sampleScale / src.h)
+    crop.value = { x: (1 - w) / 2, y: (1 - h) / 2, w, h }
+    presetFrame.value = size
+    lockCropAspect.value = true
+    canvasZoomPercent.value = 100
+    resetZoom()
+  }
+
+  function applyPreset(preset: SizePreset) {
+    if (!sourcePixels.value) return
+    recordEditHistory()
+    centerPresetFrame({ w: preset.width, h: preset.height })
   }
 
   function applyWatermarkPreset(preset: WatermarkPreset) {
@@ -940,125 +1034,6 @@ export function useGalleryImageEditor() {
     }
   }
 
-  function syncSizeFromCrop() {
-    if (sizeCropSyncLock) return
-    const img = sourceImg.value
-    if (!img) return
-    const { w: effNatW, h: effNatH } = effectiveNaturalSize(img, rotationQuarter.value)
-    const c = crop.value
-    outWidthText.value = String(Math.max(1, Math.round(effNatW * c.w)))
-    outHeightText.value = String(Math.max(1, Math.round(effNatH * c.h)))
-  }
-
-  function currentOutputAspect(): number {
-    const img = sourceImg.value
-    if (!img) return 1
-    const { w: effNatW, h: effNatH } = effectiveNaturalSize(img, rotationQuarter.value)
-    const c = crop.value
-    const outW = Math.max(1, effNatW * c.w)
-    const outH = Math.max(1, effNatH * c.h)
-    return outW / outH
-  }
-
-  /** 锁定比例时，根据已填一侧补全另一侧输出尺寸 */
-  function syncPairedOutputSize(edited?: 'w' | 'h' | null) {
-    if (!lockAspect.value || pairingOutputLock) return
-    const parsedW = parsePositiveInt(outWidthText.value)
-    const parsedH = parsePositiveInt(outHeightText.value)
-    if (parsedW == null && parsedH == null) return
-
-    const aspect = currentOutputAspect()
-    pairingOutputLock = true
-    try {
-      if (edited === 'w' && parsedW != null) {
-        autoFillingOutput = 'h'
-        outHeightText.value = String(Math.max(1, Math.round(parsedW / aspect)))
-        return
-      }
-      if (edited === 'h' && parsedH != null) {
-        autoFillingOutput = 'w'
-        outWidthText.value = String(Math.max(1, Math.round(parsedH * aspect)))
-        return
-      }
-      if (parsedW != null && parsedH == null) {
-        autoFillingOutput = 'h'
-        outHeightText.value = String(Math.max(1, Math.round(parsedW / aspect)))
-      } else if (parsedH != null && parsedW == null) {
-        autoFillingOutput = 'w'
-        outWidthText.value = String(Math.max(1, Math.round(parsedH * aspect)))
-      }
-    } finally {
-      pairingOutputLock = false
-    }
-  }
-
-  function consumeAutoFilledOutputField(field: 'w' | 'h'): boolean {
-    if (autoFillingOutput !== field) return false
-    autoFillingOutput = null
-    return true
-  }
-
-  function syncOutputSizeInput(edited?: 'w' | 'h' | null) {
-    syncPairedOutputSize(edited)
-    syncCropFromSize()
-  }
-
-  /** 根据输出宽高（像素）反推并更新裁切选框 */
-  function syncCropFromSize() {
-    const img = sourceImg.value
-    if (!img) return
-    const parsedW = parsePositiveInt(outWidthText.value)
-    const parsedH = parsePositiveInt(outHeightText.value)
-    if (parsedW == null && parsedH == null) return
-
-    const { w: effNatW, h: effNatH } = effectiveNaturalSize(img, rotationQuarter.value)
-    const prev = crop.value
-    const cx = prev.x + prev.w / 2
-    const cy = prev.y + prev.h / 2
-    const imgAspect = effNatW / effNatH
-
-    let w = prev.w
-    let h = prev.h
-
-    if (lockAspect.value) {
-      const outAspect =
-        parsedW != null && parsedH != null
-          ? parsedW / parsedH
-          : ((parsedW ?? Math.round(effNatW * prev.w)) / (parsedH ?? Math.round(effNatH * prev.h)))
-
-      if (parsedW != null) {
-        w = parsedW / effNatW
-        h = (w * imgAspect) / outAspect
-      } else if (parsedH != null) {
-        h = parsedH / effNatH
-        w = (h * outAspect) / imgAspect
-      }
-    } else {
-      if (parsedW != null) w = parsedW / effNatW
-      if (parsedH != null) h = parsedH / effNatH
-    }
-
-    if (w > 1) {
-      const scale = 1 / w
-      w = 1
-      h *= scale
-    }
-    if (h > 1) {
-      const scale = 1 / h
-      h = 1
-      w *= scale
-    }
-
-    let x = cx - w / 2
-    let y = cy - h / 2
-    crop.value = clampCrop({ x, y, w, h })
-    sizeCropSyncLock = true
-    syncSizeFromCrop()
-    sizeCropSyncLock = false
-    enforceMinZoom()
-    clampPanToCoverCrop()
-  }
-
   function toggleFlipHorizontal(onRepaint: () => void) {
     recordEditHistory()
     const next = !flipH.value
@@ -1085,7 +1060,8 @@ export function useGalleryImageEditor() {
     recordEditHistory()
     void runLayerTransformAnimation('rotate(0deg)', 'rotate(-90deg)', () => {
       rotationQuarter.value = (rotationQuarter.value + 1) % 4
-      resetCropInternal()
+      if (presetFrame.value) centerPresetFrame(presetFrame.value)
+      else resetCropInternal()
       onRepaint()
     })
   }
@@ -1097,66 +1073,29 @@ export function useGalleryImageEditor() {
     if (el.classList.contains('crop-handle--sw')) return 'sw'
     if (el.classList.contains('crop-handle--ne')) return 'ne'
     if (el.classList.contains('crop-handle--nw')) return 'nw'
-    if (el.classList.contains('crop-handle--n')) return 'n'
-    if (el.classList.contains('crop-handle--s')) return 's'
-    if (el.classList.contains('crop-handle--e')) return 'e'
-    if (el.classList.contains('crop-handle--w')) return 'w'
     return 'move'
   }
 
-  /** Shift 拖拽缩放时保持起始裁切框的像素宽高比（归一化 w/h 比） */
-  function applyShiftProportionalCrop(
-    base: CropRect,
-    next: CropRect,
-    mode: CropDragMode,
-  ): CropRect {
-    const ratio = base.w / base.h
-    if (!(ratio > 0) || !Number.isFinite(ratio)) return next
-
-    const isCorner = mode === 'se' || mode === 'sw' || mode === 'ne' || mode === 'nw'
-    if (isCorner) {
-      const dw = next.w - base.w
-      const dh = next.h - base.h
-      const dwNorm = Math.abs(dw) / Math.max(base.w, 1e-6)
-      const dhNorm = Math.abs(dh) / Math.max(base.h, 1e-6)
-      let w: number
-      let h: number
-      if (dwNorm >= dhNorm) {
-        w = next.w
-        h = w / ratio
-      } else {
-        h = next.h
-        w = h * ratio
-      }
-      if (mode === 'se') {
-        return { x: base.x, y: base.y, w, h }
-      }
-      if (mode === 'sw') {
-        return { x: base.x + base.w - w, y: base.y, w, h }
-      }
-      if (mode === 'ne') {
-        return { x: base.x, y: base.y + base.h - h, w, h }
-      }
-      return { x: base.x + base.w - w, y: base.y + base.h - h, w, h }
-    }
-
-    if (mode === 'e' || mode === 'w') {
-      const centerY = base.y + base.h / 2
-      const w = next.w
-      const h = w / ratio
-      const x = mode === 'e' ? base.x : base.x + base.w - w
-      return { x, y: centerY - h / 2, w, h }
-    }
-
-    if (mode === 'n' || mode === 's') {
-      const centerX = base.x + base.w / 2
-      const h = next.h
-      const w = h * ratio
-      const y = mode === 's' ? base.y : base.y + base.h - h
-      return { x: centerX - w / 2, y, w, h }
-    }
-
-    return next
+  // Anchor the opposite handle (or edge midpoint) when resizing proportionally.
+  function proportionalCrop(base: CropRect, next: CropRect, mode: CropDragMode): CropRect {
+    const anchorX = mode.includes('w') ? 1 : mode.includes('e') ? 0 : 0.5
+    const anchorY = mode.includes('n') ? 1 : mode.includes('s') ? 0 : 0.5
+    const x = base.x + base.w * anchorX
+    const y = base.y + base.h * anchorY
+    const sx = next.w / base.w
+    const sy = next.h / base.h
+    const requested = Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy
+    const maxScale = Math.min(
+      anchorX > 0 ? x / (anchorX * base.w) : Infinity,
+      anchorX < 1 ? (1 - x) / ((1 - anchorX) * base.w) : Infinity,
+      anchorY > 0 ? y / (anchorY * base.h) : Infinity,
+      anchorY < 1 ? (1 - y) / ((1 - anchorY) * base.h) : Infinity,
+    )
+    const minScale = Math.min(1, 0.04 / Math.min(base.w, base.h))
+    const scale = Math.min(maxScale, Math.max(requested, minScale))
+    const w = base.w * scale
+    const h = base.h * scale
+    return { x: x - anchorX * w, y: y - anchorY * h, w, h }
   }
 
   function onCropPointerDown(event: PointerEvent) {
@@ -1164,7 +1103,7 @@ export function useGalleryImageEditor() {
     if (stagePointers.size > 1 || pinchSession) return
 
     const mode = resolveCropDragMode(event.target)
-    // 触摸拖选框内部：先等单指移动再启动，避免与双指捏合抢手势
+    // Delay a single-finger frame drag so a second finger can start a pinch.
     if (event.pointerType !== 'mouse' && mode === 'move') {
       clearPendingCropTouch()
       event.preventDefault()
@@ -1181,9 +1120,9 @@ export function useGalleryImageEditor() {
     }
 
     event.preventDefault()
-    recordEditHistory()
     cropDrag = {
       mode,
+      recorded: false,
       startX: event.clientX,
       startY: event.clientY,
       base: { ...crop.value },
@@ -1200,14 +1139,23 @@ export function useGalleryImageEditor() {
     const dx = (event.clientX - cropDrag.startX) / (d.w * z)
     const dy = (event.clientY - cropDrag.startY) / (d.h * z)
     const base = cropDrag.base
+    if (!cropDrag.recorded) {
+      if (dx === 0 && dy === 0) return
+      recordEditHistory()
+      cropDrag.recorded = true
+    }
     if (cropDrag.mode === 'move') {
-      crop.value = clampCrop({ x: base.x + dx, y: base.y + dy, w: base.w, h: base.h })
-      syncSizeFromCrop()
+      crop.value = {
+        ...base,
+        x: Math.max(0, Math.min(1 - base.w, base.x + dx)),
+        y: Math.max(0, Math.min(1 - base.h, base.y + dy)),
+      }
       clampPanToCoverCrop()
       enforceMinZoom()
       return
     }
-    let next = { ...base }
+    presetFrame.value = null
+    const next = { ...base }
     if (cropDrag.mode === 'se') {
       next.w = base.w + dx
       next.h = base.h + dy
@@ -1224,22 +1172,10 @@ export function useGalleryImageEditor() {
       next.y = base.y + dy
       next.w = base.w - dx
       next.h = base.h - dy
-    } else if (cropDrag.mode === 'n') {
-      next.y = base.y + dy
-      next.h = base.h - dy
-    } else if (cropDrag.mode === 's') {
-      next.h = base.h + dy
-    } else if (cropDrag.mode === 'e') {
-      next.w = base.w + dx
-    } else if (cropDrag.mode === 'w') {
-      next.x = base.x + dx
-      next.w = base.w - dx
     }
-    if (lockAspect.value || event.shiftKey) {
-      next = applyShiftProportionalCrop(base, next, cropDrag.mode)
-    }
-    crop.value = clampCrop(next)
-    syncSizeFromCrop()
+    crop.value = lockCropAspect.value || event.shiftKey
+      ? proportionalCrop(base, next, cropDrag.mode)
+      : clampCrop(next)
     enforceMinZoom()
     clampPanToCoverCrop()
   }
@@ -1247,7 +1183,6 @@ export function useGalleryImageEditor() {
   function onCropPointerUp() {
     cropDrag = null
     window.removeEventListener('pointermove', onCropPointerMove)
-    syncSizeFromCrop()
     enforceMinZoom()
     clampPanToCoverCrop()
   }
@@ -1259,6 +1194,7 @@ export function useGalleryImageEditor() {
   }
 
   function enforceMinZoom() {
+    if (editingCrop.value) return
     const minZ = getMinZoomToCoverCrop()
     if (zoom.value < minZ - 1e-6) {
       zoom.value = minZ
@@ -1296,7 +1232,7 @@ export function useGalleryImageEditor() {
   }
 
   function clampPanToCoverCrop() {
-    if (!cropReady.value) return
+    if (!cropReady.value || editingCrop.value) return
     const b = getPanBounds()
     panX.value = clampPanAxis(panX.value, b.minPanX, b.maxPanX, b.validX)
     panY.value = clampPanAxis(panY.value, b.minPanY, b.maxPanY, b.validY)
@@ -1370,7 +1306,7 @@ export function useGalleryImageEditor() {
   function onStagePanPointerDown(event: PointerEvent) {
     const isRightMouse = event.button === 2
     const isTouchPan = event.button === 0 && event.pointerType !== 'mouse'
-    if (!isRightMouse && !isTouchPan) return
+    if (!isRightMouse && !isTouchPan && !(editingCrop.value && event.button === 0)) return
     if (pinchSession || stagePointers.size > 1) return
     event.preventDefault()
     panning.value = true
@@ -1379,6 +1315,8 @@ export function useGalleryImageEditor() {
       startY: event.clientY,
       basePanX: panX.value,
       basePanY: panY.value,
+      canvas: editingCrop.value && isCanvasBackground(event.target),
+      recorded: false,
     }
     window.addEventListener('pointermove', onStagePanPointerMove)
     window.addEventListener('pointerup', onStagePanPointerUp)
@@ -1386,13 +1324,24 @@ export function useGalleryImageEditor() {
 
   function onStagePanPointerMove(event: PointerEvent) {
     if (!panDrag) return
+    if (editingCrop.value && !panDrag.canvas) {
+      const dx = event.clientX - panDrag.startX
+      const dy = event.clientY - panDrag.startY
+      const changed = moveImageUnderCrop(zoom.value, 0, 0, dx, dy, !panDrag.recorded)
+      if (changed) panDrag.recorded = true
+      panDrag.startX = event.clientX
+      panDrag.startY = event.clientY
+      return
+    }
     panX.value = panDrag.basePanX + (event.clientX - panDrag.startX)
     panY.value = panDrag.basePanY + (event.clientY - panDrag.startY)
     clampPanToCoverCrop()
   }
 
   function onStagePanPointerUp(event?: PointerEvent) {
-    if (panDrag && event) {
+    if (panDrag && event && event.type !== 'pointercancel' && editingCrop.value) {
+      onStagePanPointerMove(event)
+    } else if (panDrag && event && event.type !== 'pointercancel') {
       panX.value = panDrag.basePanX + (event.clientX - panDrag.startX)
       panY.value = panDrag.basePanY + (event.clientY - panDrag.startY)
       clampPanToCoverCrop()
@@ -1409,9 +1358,11 @@ export function useGalleryImageEditor() {
     cropReady,
     crop,
     baseDisplay,
-    lockAspect,
-    outWidthText,
-    outHeightText,
+    sourcePixels,
+    cropPixels,
+    lockCropAspect,
+    canvasZoomPercent,
+    setCanvasZoom,
     flipH,
     flipV,
     rotationQuarter,
@@ -1442,7 +1393,7 @@ export function useGalleryImageEditor() {
     loadSourceImage,
     paintStage,
     hasEdits,
-    estimateEditedBlobSize,
+    renderEditedBlob,
     buildEditedFile,
     resetCrop,
     rotateCCW,
@@ -1453,15 +1404,13 @@ export function useGalleryImageEditor() {
     undoEdit,
     redoEdit,
     applyCropAspect,
+    setCropDimension,
     applyPreset,
     applyWatermarkPreset,
     clearWatermark,
-    syncSizeFromCrop,
-    syncPairedOutputSize,
-    consumeAutoFilledOutputField,
-    syncCropFromSize,
-    syncOutputSizeInput,
+    outputPixels: cropPixels,
     onStageWheel,
+    isCanvasBackground,
     onStagePointerCaptureDown,
     onStagePointerCaptureMove,
     onStagePointerCaptureEnd,

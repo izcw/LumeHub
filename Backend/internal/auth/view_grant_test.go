@@ -1,14 +1,12 @@
 package auth
 
 import (
+	"lumehub/internal/config"
 	"testing"
-
-	"lumehub/internal/store"
 )
 
 func TestInvalidateViewGrantsForFolder(t *testing.T) {
-	st := store.New(t.TempDir())
-	mgr := New(st, "admin-pass")
+	mgr := New(config.DuoYu{})
 
 	grant, _ := mgr.CreateViewGrant("camera")
 	if !mgr.ValidViewGrant("camera", grant) {

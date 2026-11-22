@@ -37,8 +37,3 @@ func ListenAddr() string {
 	}
 	return ":5353"
 }
-
-// AuthPassword 设置后启用登录校验；为空则所有目录视为可匿名访问（便于本地开发）。
-func AuthPassword() string {
-	return os.Getenv("LUMEHUB_PASSWORD")
-}

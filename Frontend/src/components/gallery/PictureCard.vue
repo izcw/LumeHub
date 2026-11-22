@@ -101,7 +101,7 @@
               <span class="glass-overlay__sheen"></span>
             </div>
             <div v-if="mediaLoadFailed" class="media-load-failed" role="status">
-              图片加载失败
+              缩略图不可用
             </div>
           </template>
         </div>
@@ -156,7 +156,6 @@
 
 <script setup lang="ts">
 import { ref, watch, nextTick, onMounted, onUnmounted, computed } from 'vue'
-import { warmViewerImage } from '@/utils/viewerImageWarm'
 import {
   galleryExtFromUrl,
   galleryMediaKindFromUrl,
@@ -276,7 +275,7 @@ const imageSlotReady = computed(() => {
 const mediaSlotReady = computed(() => {
   if (isFileKind.value) return true
   if (isVideoKind.value) return videoReady.value
-  return mediaReady.value
+  return mediaReady.value && !mediaLoadFailed.value
 })
 const videoReady = ref(false)
 
@@ -382,8 +381,6 @@ let loadEmittedForSrc = false
 let decodeSeq = 0
 let revealGeneration = 0
 let revealTimer: ReturnType<typeof setTimeout> | null = null
-/** 列表用缩略图失败时，已尝试改用 viewerFullSrc 显示一次 */
-let triedViewerFullAsDisplay = false
 /** 切换 src 清空 renderSrc 时忽略 img error，避免误判为加载失败 */
 let suppressImageErrors = false
 
@@ -452,13 +449,6 @@ async function finalizeImageReady(success: boolean) {
   if (success) {
     mediaLoadFailed.value = false
     emitLoadForLayoutOnce()
-    const thumb = props.src?.trim() ?? ''
-    const full = props.viewerFullSrc?.trim() ?? ''
-    if (full && full !== thumb && galleryMediaKindFromUrl(full) === 'image') {
-      warmViewerImage(full)
-    } else if (thumb) {
-      warmViewerImage(thumb)
-    }
     scheduleGlassFadeAfterSuccessfulLoad()
   } else {
     mediaLoadFailed.value = true
@@ -479,31 +469,6 @@ function onImgLoad() {
 
 function onImgError() {
   if (suppressImageErrors) return
-  const primary = props.src?.trim() ?? ''
-  const full = props.viewerFullSrc?.trim() ?? ''
-  if (
-    !triedViewerFullAsDisplay &&
-    full &&
-    full !== primary &&
-    full !== renderSrc.value &&
-    galleryMediaKindFromUrl(full) === 'image'
-  ) {
-    triedViewerFullAsDisplay = true
-    suppressImageErrors = true
-    renderSrc.value = full
-    imageReady.value = false
-    mediaReady.value = false
-    mediaLoadFailed.value = false
-    loadEmittedForSrc = false
-    decodeSeq++
-    revealGeneration++
-    clearRevealTimer()
-    nextTick(() => {
-      suppressImageErrors = false
-      runAfterPaint(tryFinishFromCache)
-    })
-    return
-  }
   void finalizeImageReady(false)
 }
 
@@ -514,14 +479,13 @@ function resetForNewSrc() {
   mediaReady.value = false
   mediaLoadFailed.value = false
   loadEmittedForSrc = false
-  triedViewerFullAsDisplay = false
   decodeSeq++
   revealGeneration++
   clearRevealTimer()
 }
 
 function revealImageSrc() {
-  if (galleryMediaKindFromUrl(props.src) !== 'image') return
+  if (!props.src) return
   if (renderSrc.value === props.src) {
     suppressImageErrors = false
     return
@@ -531,7 +495,6 @@ function revealImageSrc() {
   mediaReady.value = false
   mediaLoadFailed.value = false
   loadEmittedForSrc = false
-  triedViewerFullAsDisplay = false
   decodeSeq++
   revealGeneration++
   clearRevealTimer()
@@ -646,9 +609,14 @@ function setupMediaForCurrentSrc() {
     applyVideoKindLayout()
     return
   }
-  if (galleryMediaKindFromUrl(s) === 'image') {
+  if (mediaKind.value === 'image') {
     resetVideoCardState()
     resetForNewSrc()
+    if (!s) {
+      suppressImageErrors = false
+      void finalizeImageReady(false)
+      return
+    }
     nextTick(() => {
       revealImageSrc()
     })

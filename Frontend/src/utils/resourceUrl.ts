@@ -1,13 +1,16 @@
-/** 从 payload 解析短链别名（不含后缀） */
+/** shortUrl 含用户输入的完整别名，旧数据可从 linkName 去掉一层文件扩展名。 */
 export function resolveLinkStem(payload: {
   linkName?: string
   shortUrl?: string
 }): string {
-  const ln = payload.linkName?.trim()
-  if (ln) return linkNameStem(ln)
   const short = payload.shortUrl?.trim()
-  if (short) return linkNameStem(short.split('/').pop() ?? short)
-  return ''
+  if (short) {
+    const segment = short.split(/[?#]/, 1)[0]?.split('/').pop()
+    if (segment) {
+      try { return decodeURIComponent(segment) } catch { return segment }
+    }
+  }
+  return linkNameStem(payload.linkName ?? '')
 }
 
 /** 转为完整绝对 URL */
@@ -28,7 +31,7 @@ function fileBaseName(name: string): string {
 
 /** 从 linkName 或文件名提取不含后缀的短链别名 */
 export function linkNameStem(name: string): string {
-  const base = fileBaseName(name.replace(/^\/+/, ''))
+  const base = name.trim().split('/').pop() ?? ''
   if (!base) return ''
   const dot = base.lastIndexOf('.')
   return dot > 0 ? base.slice(0, dot) : base
@@ -44,9 +47,9 @@ export function linkNameExtension(name: string): string {
 
 /** 全局短链预览：http://host/resource/{stem} */
 export function buildShortLinkPreview(stem: string): string {
-  const alias = linkNameStem(stem)
+  const alias = stem.trim()
   if (!alias) return ''
-  return `${window.location.origin}/resource/${alias}`
+  return `${window.location.origin}/resource/${encodeURIComponent(alias)}`
 }
 
 /** 为资源 URL 附加加密查看参数 ?k= */
@@ -73,13 +76,13 @@ export function buildShareableResourceUrl(
 
 /** 组合完整 linkName（别名 + 固定后缀） */
 export function composeLinkName(stem: string, ext: string): string {
-  const s = linkNameStem(stem)
+  const s = stem.trim()
   if (!s) return ''
   const suffix = ext.startsWith('.') ? ext : ext ? `.${ext}` : ''
   return `${s}${suffix}`
 }
 
-/** 编辑弹窗应始终加载 original/ 原图，避免误用缩略图或 edited/ 展示图 */
+/** 解析原始文件链接，供下载原图或显示原版链接使用。 */
 export function resolveEditorOriginalUrl(payload: {
   originalUrl?: string
   fullSrc?: string

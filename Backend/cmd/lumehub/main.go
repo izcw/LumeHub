@@ -12,7 +12,7 @@ import (
 func main() {
 	addr := config.ListenAddr()
 	mux := server.NewMux()
-	startup.PrintBanner(addr, config.DataDir(), config.WWWDir(), config.AuthPassword() != "")
+	startup.PrintBanner(addr, config.DataDir(), config.WWWDir())
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatal(err)
 	}

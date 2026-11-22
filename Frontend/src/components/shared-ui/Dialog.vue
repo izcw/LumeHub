@@ -1,12 +1,13 @@
 <template>
   <Teleport to="body">
     <Transition :name="props.transitionName">
-      <div v-if="props.open" class="dialog-root" :style="rootStyle">
+      <div v-if="props.open" class="dialog-root" :class="{ 'is-fullscreen': props.fullscreen }" :style="rootStyle">
         <div
           class="dialog-panel"
           :class="{
             'is-mobile-fullscreen': props.fullscreenOnMobile,
             'is-fullscreen': props.fullscreen,
+            'is-content-sized': props.height === 'auto',
           }"
           role="dialog"
           aria-modal="true"
@@ -232,6 +233,11 @@ $ease-brand: cubic-bezier(0.22, 1, 0.36, 1);
     z-index: 1;
   }
 
+  .dialog-panel.is-content-sized {
+    height: auto;
+    max-height: calc(100dvh - 24px);
+  }
+
   .dialog-header {
     padding: 20px 24px 0;
     margin-bottom: 12px;
@@ -375,13 +381,23 @@ $ease-brand: cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
 
-.dialog-root {
+.dialog-root.is-fullscreen {
+  bottom: auto;
+  height: 100%;
+  height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+
   .dialog-panel.is-fullscreen {
-    width: 100vw;
-    height: 100vh;
-    max-width: 100vw;
-    max-height: 100vh;
+    width: 100%;
+    height: 100%;
     border-radius: 0;
+  }
+
+  .dialog-body {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
   }
 }
 </style>

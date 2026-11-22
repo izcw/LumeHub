@@ -26,7 +26,7 @@ var logo = []string{
 }
 
 // PrintBanner prints the LumeHub startup banner and runtime info.
-func PrintBanner(addr, dataDir, wwwDir string, authEnabled bool) {
+func PrintBanner(addr, dataDir, wwwDir string) {
 	colored := useColor()
 
 	fmt.Println()
@@ -45,11 +45,6 @@ func PrintBanner(addr, dataDir, wwwDir string, authEnabled bool) {
 	}
 	// fmt.Printf("    %s Data     %s\n", paint(colored, dim, "›"), paint(colored, dim, dataDir))
 	// fmt.Printf("    %s WWW      %s\n", paint(colored, dim, "›"), paint(colored, dim, wwwDir))
-	// if authEnabled {
-	// 	fmt.Printf("    %s Auth     %s\n", paint(colored, dim, "›"), paint(colored, green, "enabled"))
-	// } else {
-	// 	fmt.Printf("    %s Auth     %s\n", paint(colored, dim, "›"), paint(colored, dim, "disabled (dev mode)"))
-	// }
 	fmt.Println()
 }
 

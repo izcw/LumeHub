@@ -75,7 +75,7 @@ cd ..\Backend
 │   └── assets/
 └── data/                      ← 运行时数据（JSON + 图片/视频）
     ├── categories.json
-    ├── accounts.json
+    ├── accounts.json       # 旧版本遗留，可选
     ├── storage.json
     ├── trash.json
     ├── resource/              ← 各分类原图、缩略图（体积最大）
@@ -88,7 +88,7 @@ cd ..\Backend
 |------|------|----------|------|
 | `lumehub` | `go build` 或 `dist/linux-amd64/lumehub` | **每次发版** | 后端主程序；Windows 编译后从此处取 |
 | `www/` | `Frontend` 的 `pnpm build` | **每次发版** | 整目录覆盖；含 `index.html` 与 `assets/` |
-| `data/` | 本地 `Backend/data/` | **仅首次** | 分类、账号、资源库；日常发版**不要覆盖** |
+| `data/` | 本地 `Backend/data/` | **仅首次** | 分类、站点配置与资源库；日常发版**不要覆盖** |
 | `data/resource/` | 同上 | **仅首次或单独同步** | 用户图片/视频，体积大，与程序发版分开管理 |
 | `.env` | 可选 | 否 | 变量通常写在 Supervisor 环境配置中，见 [.env.example](.env.example) |
 
@@ -99,7 +99,7 @@ cd ..\Backend
 1. 在服务器创建目录，例如 `/www/wwwroot/lumehub/`
 2. 上传 **`lumehub`**、**`www/`** 整个目录、**`data/`** 整个目录（含已有资源时一并上传 `data/resource/`）
 3. 执行 `chmod +x lumehub`；按需 `chown`（见 [宝塔部署 · 权限](../README.md#2-权限)）
-4. 修改 `data/accounts.json` 中的默认密码，配置 Supervisor 并启动
+4. 按[多鱼账号接入说明](../README.md#接入多鱼账号)配置服务端环境变量，配置 Supervisor 并启动
 
 **Linux 手动上传**（在 `Backend` 目录，按实际修改）：
 
@@ -135,7 +135,7 @@ scp -r data user@服务器IP:/www/wwwroot/lumehub/    # 仅首次
 
 ### 版本更新
 
-只替换会随代码变更的部分，**保留服务器上的 `data/`**（含用户上传的资源与账号）：
+只替换会随代码变更的部分，**保留服务器上的 `data/`**（含用户上传的资源与画廊配置）：
 
 | 操作 | 上传 |
 |------|------|
@@ -147,7 +147,7 @@ scp -r data user@服务器IP:/www/wwwroot/lumehub/    # 仅首次
 
 ### 仅同步资源库
 
-若在本地整理过 `data/resource/` 或 JSON，可单独同步整个 `data/`，或只传变更的文件；**避免用开发环境的 `accounts.json` 覆盖生产密码**。大体积资源建议用 rsync / 宝塔同步，不必每次随程序发版。
+若在本地整理过 `data/resource/` 或 JSON，可单独同步整个 `data/`，或只传变更的文件。大体积资源建议用 rsync / 宝塔同步，不必每次随程序发版。
 
 ## 环境变量
 
@@ -157,8 +157,9 @@ scp -r data user@服务器IP:/www/wwwroot/lumehub/    # 仅首次
 | `LUMEHUB_DATA` | 数据根目录 | `./data` |
 | `LUMEHUB_WWW` | 前端静态目录 | `./www` |
 | `LUMEHUB_ROOT` | 工作目录（影响相对路径） | 当前工作目录 |
-| `LUMEHUB_PASSWORD` | 单口令（多账号时优先 `accounts.json`） | 空 |
-| `LUMEHUB_SESSION_HOURS` | 会话有效小时数 | 内置默认 |
+| `DUOYU_ISSUER`、`DUOYU_CLIENT_ID`、`DUOYU_CLIENT_SECRET`、`DUOYU_REDIRECT_URI` | 多鱼账号授权服务配置 | 空 |
+| `DUOYU_REFRESH_ENABLED` | 在多鱼项目启用刷新令牌后设为 `true`，使新登录的会话自动续期 | 关闭 |
+| `LUMEHUB_SESSION_HOURS` | 站内会话从登录开始的最长有效小时数 | 168 |
 | `LUMEHUB_COOKIE_SECURE` | HTTPS 下 Secure Cookie（`1` / `true`） | 关闭 |
 | `LUMEHUB_NO_COLOR` | 关闭启动横幅颜色 | 关闭 |
 
@@ -169,7 +170,7 @@ scp -r data user@服务器IP:/www/wwwroot/lumehub/    # 仅首次
 ```text
 data/
   categories.json      # 大类 / 子分类、布局、公开与加密
-  accounts.json        # 多账号、角色与权限
+  accounts.json        # 可选，仅兼容旧站点头像配置；新安装使用内置头像。请勿提交旧账号记录
   storage.json         # 存储配额与用量
   trash.json           # 回收站
   resource/
@@ -211,7 +212,7 @@ Go 工具：`go run ./cmd/resourceindex` · `go run ./cmd/vidthumb`
 
 ## API 概览
 
-写操作需已登录；管理接口需相应角色权限。
+站内画廊写操作需要项目管理权限。
 
 ### 分类与条目
 
@@ -238,15 +239,11 @@ Go 工具：`go run ./cmd/resourceindex` · `go run ./cmd/vidthumb`
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | `/api/auth/login` | 登录 |
+| POST | `/api/auth/duoyu/start` | 发起多鱼授权 |
+| GET | `/api/auth/duoyu/callback` | 验证回调，建立站内会话并返回原页面 |
 | POST | `/api/auth/logout` | 登出 |
-| GET | `/api/auth/status` | 登录状态 |
+| GET | `/api/auth/status` | 登录状态、当前用户资料、会话剩余时间和账号中心入口 |
 | GET | `/api/auth/me` | 当前用户 |
-| PATCH | `/api/auth/me` | 更新资料 |
-| POST / DELETE | `/api/auth/me/avatar` | 头像 |
-| GET / POST / PATCH / DELETE | `/api/auth/accounts` | 账号管理 |
-| POST | `/api/auth/passkey/register/*` | Passkey 注册 |
-| POST | `/api/auth/qr/session` | 扫码登录 |
 
 ### 存储与回收站
 
@@ -266,7 +263,6 @@ Go 工具：`go run ./cmd/resourceindex` · `go run ./cmd/vidthumb`
 |------|------|
 | `/resource/*` | 业务与加密资源 |
 | `/resource/system/*` | 系统资源 |
-| `/api/avatar/{id}` | 用户头像 |
 | `/` | SPA → `www/index.html` |
 
 ## 测试
