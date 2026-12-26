@@ -1,4 +1,4 @@
-﻿package api
+package api
 
 import (
 	"encoding/json"
@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"lumehub/internal/model"
@@ -27,12 +26,12 @@ func writeAPI(w http.ResponseWriter, status int, code int, msg string, data any)
 	_ = json.NewEncoder(w).Encode(apiResponse{Code: code, Message: msg, Data: data})
 }
 
-func apiOK(w http.ResponseWriter, data any)        { writeAPI(w, 200, 200, "ok", data) }
-func apiCreated(w http.ResponseWriter, data any)    { writeAPI(w, 201, 201, "created", data) }
-func apiBadRequest(w http.ResponseWriter, msg string) { writeAPI(w, 400, 400, msg, nil) }
-func apiUnauthorized(w http.ResponseWriter)          { writeAPI(w, 401, 401, "invalid or missing api key", nil) }
-func apiForbidden(w http.ResponseWriter, msg string) { writeAPI(w, 403, 403, msg, nil) }
-func apiNotFound(w http.ResponseWriter)              { writeAPI(w, 404, 404, "not found", nil) }
+func apiOK(w http.ResponseWriter, data any)            { writeAPI(w, 200, 200, "ok", data) }
+func apiCreated(w http.ResponseWriter, data any)       { writeAPI(w, 201, 201, "created", data) }
+func apiBadRequest(w http.ResponseWriter, msg string)  { writeAPI(w, 400, 400, msg, nil) }
+func apiUnauthorized(w http.ResponseWriter)            { writeAPI(w, 401, 401, "invalid or missing api key", nil) }
+func apiForbidden(w http.ResponseWriter, msg string)   { writeAPI(w, 403, 403, msg, nil) }
+func apiNotFound(w http.ResponseWriter)                { writeAPI(w, 404, 404, "not found", nil) }
 func apiInternalErr(w http.ResponseWriter, msg string) { writeAPI(w, 500, 500, msg, nil) }
 
 // --- PATCH /api/categories/api-settings ---
@@ -177,9 +176,8 @@ func (h *Handler) itemToPublicDTO(folderKey string, maj model.Category, sub mode
 		Format:     format,
 		MediaKind:  mediaKind,
 	}
-	if thumbRel := strings.TrimSpace(it.Thumbnail); thumbRel != "" {
-		eff := h.store.EffectiveThumbnailRel(folderKey, thumbRel)
-		dto.Thumbnail = basePath + "/" + filepath.ToSlash(eff)
+	if rel := h.store.ItemThumbnailRel(folderKey, it); rel != "" {
+		dto.Thumbnail = basePath + "/" + rel
 	}
 	if editedRel := itemEditedResourceRel(it); editedRel != "" {
 		dto.Edited = basePath + "/" + editedRel

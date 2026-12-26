@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"lumehub/internal/model"
 	"lumehub/internal/store"
@@ -48,6 +52,19 @@ func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler
 			return
 		}
 		if !allowResourceAccess(m, st, r, w, fk) {
+			return
+		}
+
+		if len(tail) == 3 && tail[0]+"/"+tail[1]+"/" == store.PreviewPrefix && strings.HasSuffix(tail[2], ".jpg") {
+			data, err := st.ItemPreview(r.Context(), fk, strings.TrimSuffix(tail[2], ".jpg"))
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Cache-Control", "private, no-cache")
+			w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+			http.ServeContent(w, r, tail[2], time.Time{}, bytes.NewReader(data))
 			return
 		}
 

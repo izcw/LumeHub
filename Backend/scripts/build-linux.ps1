@@ -37,7 +37,8 @@ try {
     $env:GOARCH = $Arch
     $env:CGO_ENABLED = '0'
 
-    go build -trimpath -ldflags '-s -w' -o $OutFile ./cmd/lumehub
+    # Include the HEIC decoder even on hosts with a partial libheif installation.
+    go build -tags nodynamic -trimpath -ldflags '-s -w' -o $OutFile ./cmd/lumehub
     if ($LASTEXITCODE -ne 0) {
         throw 'go build failed'
     }

@@ -23,9 +23,10 @@ func lookupInDoc(doc *model.CategoriesDoc, folderKey string) (majorIdx, subIdx i
 }
 
 type Store struct {
-	dataDir string
-	mu      sync.Mutex
-	sessMu  sync.Mutex
+	dataDir  string
+	mu       sync.Mutex
+	sessMu   sync.Mutex
+	previews previewCache
 }
 
 func New(dataDir string) *Store {
@@ -48,7 +49,7 @@ func ThumbRelForOriginal(originalRel string) string {
 		return ""
 	}
 	ext := strings.ToLower(filepath.Ext(base))
-	stem := strings.TrimSuffix(base, ext)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
 	if stem == "" {
 		return ""
 	}
@@ -57,7 +58,7 @@ func ThumbRelForOriginal(originalRel string) string {
 		thumbExt = ".png"
 	}
 	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif",
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic",
 		".mp4", ".m4v", ".mov":
 		return filepath.ToSlash(filepath.Join("thumb", stem+thumbExt))
 	case ".webm", ".mkv", ".avi", ".wmv", ".flv":
@@ -77,19 +78,19 @@ func (s *Store) EffectiveThumbnailRel(folderKey, thumbRel string) string {
 	slash := filepath.ToSlash(thumbRel)
 	try := func(rel string) bool {
 		p := filepath.Join(s.dataDir, "resource", folderKey, filepath.FromSlash(rel))
-		_, err := os.Stat(p)
-		return err == nil
+		info, err := os.Stat(p)
+		return err == nil && info.Mode().IsRegular() && info.Size() > 0
 	}
 	if try(slash) {
 		return slash
 	}
 	if !strings.HasPrefix(strings.ToLower(slash), "thumb/") {
-		return slash
+		return ""
 	}
 	base := filepath.Base(slash)
-	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	stem := strings.TrimSuffix(strings.TrimSuffix(base, filepath.Ext(base)), "-thumbnail")
 	if stem == "" {
-		return slash
+		return ""
 	}
 	candidates := []string{
 		filepath.ToSlash(filepath.Join("thumb", stem+".jpg")),
@@ -107,7 +108,7 @@ func (s *Store) EffectiveThumbnailRel(folderKey, thumbRel string) string {
 			return c
 		}
 	}
-	return slash
+	return ""
 }
 
 func (s *Store) categoriesPath() string {

@@ -8,9 +8,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image"
+	_ "image/gif"
 	"io"
 	"path/filepath"
 	"strings"
+
+	_ "github.com/gen2brain/heic"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -183,6 +188,10 @@ func applyEXIFOrientationToImage(srcImage image.Image, orientation int) image.Im
 
 // decodeGalleryRasterForThumbnail 解码栅格并应用 JPEG EXIF 方向摆正像素。
 func decodeGalleryRasterForThumbnail(raw []byte, originalFilenameOrRel string) (image.Image, bool) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 50_000_000/cfg.Height {
+		return nil, false
+	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, false

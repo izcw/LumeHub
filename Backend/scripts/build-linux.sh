@@ -16,7 +16,8 @@ export GOARCH="$ARCH"
 export CGO_ENABLED=0
 
 cd "$BACKEND_ROOT"
-go build -trimpath -ldflags '-s -w' -o "$OUT_FILE" ./cmd/lumehub
+# Use the bundled HEIC decoder regardless of the host's libheif plugins.
+go build -tags nodynamic -trimpath -ldflags '-s -w' -o "$OUT_FILE" ./cmd/lumehub
 
 # ELF magic check
 if ! head -c 4 "$OUT_FILE" | od -An -tx1 | grep -q '7f 45 4c 46'; then

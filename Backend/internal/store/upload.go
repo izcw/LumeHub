@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"image"
-	"image/color"
-	stddraw "image/draw"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -16,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/image/draw"
 
 	"lumehub/internal/model"
 )
@@ -183,88 +183,19 @@ func pickJPEGQuality(longInPx, thumbLongEdgePx int) int {
 	}
 }
 
-func lerpRGBA16(a0, a1 uint32, t float64) uint32 {
-	if t <= 0 {
-		return a0
-	}
-	if t >= 1 {
-		return a1
-	}
-	return uint32(math.Round(float64(a0)*(1-t) + float64(a1)*t))
-}
-
-// resizeThumbnailBilinear 双线性缩放，优于旧版邻近取样，弱化列表锯齿。
-func resizeThumbnailBilinear(src image.Image, nw, nh int) *image.RGBA {
-	b := src.Bounds()
-	sw := b.Dx()
-	sh := b.Dy()
-	if sw <= 0 || sh <= 0 {
-		return image.NewRGBA(image.Rect(0, 0, 1, 1))
-	}
-	nw = clampInt(nw, 1, 16384)
-	nh = clampInt(nh, 1, 16384)
-
-	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
-	minX := b.Min.X
-	minY := b.Min.Y
-	maxX := b.Max.X - 1
-	maxY := b.Max.Y - 1
-
-	for iy := range nh {
-		sy := float64(minY) + (float64(iy)+0.5)*float64(sh)/float64(nh) - 0.5
-		y0 := int(math.Floor(sy))
-		yFrac := sy - math.Floor(sy)
-		if y0 < minY {
-			y0 = minY
-		}
-		y1 := y0 + 1
-		if y1 > maxY {
-			y1 = maxY
-		}
-
-		for ix := range nw {
-			sx := float64(minX) + (float64(ix)+0.5)*float64(sw)/float64(nw) - 0.5
-			x0 := int(math.Floor(sx))
-			xFrac := sx - math.Floor(sx)
-			if x0 < minX {
-				x0 = minX
-			}
-			x1 := x0 + 1
-			if x1 > maxX {
-				x1 = maxX
-			}
-
-			r00, g00, b00, a00 := src.At(x0, y0).RGBA()
-			r10, g10, b10, a10 := src.At(x1, y0).RGBA()
-			r01, g01, b01, a01 := src.At(x0, y1).RGBA()
-			r11, g11, b11, a11 := src.At(x1, y1).RGBA()
-
-			r0 := lerpRGBA16(r00, r10, xFrac)
-			g0 := lerpRGBA16(g00, g10, xFrac)
-			b0 := lerpRGBA16(b00, b10, xFrac)
-			a0 := lerpRGBA16(a00, a10, xFrac)
-			r1 := lerpRGBA16(r01, r11, xFrac)
-			g1 := lerpRGBA16(g01, g11, xFrac)
-			b1 := lerpRGBA16(b01, b11, xFrac)
-			a1 := lerpRGBA16(a01, a11, xFrac)
-
-			r := lerpRGBA16(r0, r1, yFrac)
-			g := lerpRGBA16(g0, g1, yFrac)
-			bl := lerpRGBA16(b0, b1, yFrac)
-			al := lerpRGBA16(a0, a1, yFrac)
-
-			dst.Set(ix, iy, color.RGBA{
-				R: uint8(r >> 8),
-				G: uint8(g >> 8),
-				B: uint8(bl >> 8),
-				A: uint8(al >> 8),
-			})
-		}
-	}
-	return dst
-}
-
 func writeRasterThumbnail(dstPath string, src image.Image, maxEdge int, jpegQuality int) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return encodeRasterThumbnail(f, src, maxEdge, jpegQuality, strings.EqualFold(filepath.Ext(dstPath), ".png"))
+}
+
+func encodeRasterThumbnail(dst io.Writer, src image.Image, maxEdge int, jpegQuality int, asPNG bool) error {
 	b := src.Bounds()
 	w := b.Dx()
 	h := b.Dy()
@@ -293,36 +224,19 @@ func writeRasterThumbnail(dstPath string, src image.Image, maxEdge int, jpegQual
 	nw = clampInt(nw, 1, 16384)
 	nh = clampInt(nh, 1, 16384)
 
-	var out *image.RGBA
-	if nw == w && nh == h {
-		// 尺寸未变仍可走一遍 RGBA，便于后续与白底合成
-		out = image.NewRGBA(image.Rect(0, 0, nw, nh))
-		for oy := range nh {
-			for ox := range nw {
-				out.Set(ox, oy, src.At(b.Min.X+ox, b.Min.Y+oy))
-			}
-		}
-	} else {
-		out = resizeThumbnailBilinear(src, nw, nh)
+	// Resize directly onto an opaque background to preserve transparent edges.
+	rgb := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	op := draw.Src
+	if opaque, ok := src.(interface{ Opaque() bool }); !ok || !opaque.Opaque() {
+		draw.Draw(rgb, rgb.Bounds(), image.White, image.Point{}, draw.Src)
+		op = draw.Over
 	}
-	// 转为不透明底图，避免透明 PNG 缩略图编码成 JPEG 后出现黑底。
-	rgb := image.NewRGBA(out.Bounds())
-	stddraw.Draw(rgb, rgb.Bounds(), image.NewUniform(image.White), image.Point{}, stddraw.Src)
-	stddraw.Draw(rgb, rgb.Bounds(), out, image.Point{}, stddraw.Over)
+	draw.ApproxBiLinear.Scale(rgb, rgb.Bounds(), src, b, op, nil)
 
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-		return err
+	if asPNG {
+		return png.Encode(dst, rgb)
 	}
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	ext := strings.ToLower(filepath.Ext(dstPath))
-	if ext == ".png" {
-		return png.Encode(f, rgb)
-	}
-	return jpeg.Encode(f, rgb, &jpeg.Options{Quality: jpegQuality})
+	return jpeg.Encode(dst, rgb, &jpeg.Options{Quality: jpegQuality})
 }
 
 // writeGalleryThumbnail 生成列表缩略图：小体积 JPG/PNG 可原样拷贝；其余按自适应边长与质量编码。

@@ -670,11 +670,7 @@ func (h *Handler) itemToDTO(folderKey string, maj model.Category, sub model.Subc
 		shortURL = withViewKeyParam(shortURL, viewPass)
 	}
 
-	thumbURL := ""
-	if t := strings.TrimSpace(it.Thumbnail); t != "" {
-		tEff := h.store.EffectiveThumbnailRel(folderKey, t)
-		thumbURL = buildURL(strings.TrimLeft(filepath.ToSlash(tEff), "/"))
-	}
+	thumbURL := buildURL(h.store.ItemThumbnailRel(folderKey, it))
 
 	rawURL := ""
 	liveVideoURL := ""

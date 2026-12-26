@@ -1,12 +1,73 @@
 package auth
 
 import (
+	"bytes"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"lumehub/internal/config"
+	"lumehub/internal/model"
 	"lumehub/internal/store"
 )
+
+func TestOnDemandThumbnail(t *testing.T) {
+	dir := t.TempDir()
+	categories := `{"categories":[{"key":"main","subcategories":[{"folderKey":"lab","encrypted":true,"encryptedPasswordHash":"` + model.HashPasswordUTF8("view") + `"}]}]}`
+	writePolicyFixture(t, dir, "lab", "photo", categories)
+	folder := filepath.Join(dir, "resource", "lab")
+	source := filepath.Join(folder, "original", "photo.jpg")
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, image.NewRGBA(image.Rect(0, 0, 1440, 900))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, raw.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(dir)
+	items, err := st.ReadItems("lab")
+	if err != nil || len(items) != 1 {
+		t.Fatal(err)
+	}
+	rel := st.ItemThumbnailRel("lab", items[0])
+	if rel != "thumb/preview/id1.jpg" {
+		t.Fatal(rel)
+	}
+	handler := ResourceDir(New(config.DuoYu{}), st, http.Dir(filepath.Dir(folder)))
+	get := func(rel, key, etag string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/main/lab/"+rel+"?k="+key, nil)
+		req.Header.Set("If-None-Match", etag)
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := get(rel, "view", "")
+	cfg, err := jpeg.DecodeConfig(rec.Body)
+	if rec.Code != 200 || err != nil || cfg.Width != 720 || cfg.Height != 450 {
+		t.Fatalf("preview: status=%d size=%dx%d err=%v", rec.Code, cfg.Width, cfg.Height, err)
+	}
+	tag := rec.Header().Get("ETag")
+	if tag == "" || get(rel, "view", tag).Code != 304 || get(rel, "", tag).Code != 403 {
+		t.Fatal("cached preview must still require a valid view key")
+	}
+	if get("thumb/preview/unknown.jpg", "view", "").Code != 404 {
+		t.Fatal("unindexed preview was served")
+	}
+	if _, err := os.Stat(filepath.Join(folder, "thumb")); !os.IsNotExist(err) {
+		t.Fatal("preview wrote into the gallery")
+	}
+	if err := os.WriteFile(source, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if get(rel, "view", tag).Code != 404 {
+		t.Fatal("served a stale preview after the source changed")
+	}
+}
 
 func TestRewriteResourcePathByAlias_thumbnailNotMappedToOriginal(t *testing.T) {
 	dir := t.TempDir()
