@@ -157,9 +157,9 @@ function parseExifFromAPP1(data: DataView, offset: number, length: number): Exif
 }
 
 /** 从图片 URL 读取 EXIF，失败时返回空字段 */
-export async function readImageExif(url: string): Promise<ExifResult> {
+export async function readImageExif(url: string, signal?: AbortSignal): Promise<ExifResult> {
   try {
-    const res = await fetch(url)
+    const res = await fetch(url, { signal, headers: { Range: 'bytes=0-131071' } })
     if (!res.ok) return {}
     const buf = await res.arrayBuffer()
     const data = new DataView(buf)

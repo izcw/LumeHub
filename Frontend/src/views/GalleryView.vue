@@ -78,26 +78,22 @@
     <Footer />
 
     <GalleryUploadPanel
-      ref="uploadPanelUiRef"
       :site-file-drag-active="siteFileDragActive"
       :visible="showUploadFloatingPanel"
       :collapsed="uploadPanelCollapsed"
       :dragging="uploadPanelDragging"
       :panel-style="uploadPanelStyle"
-      :tasks="uploadTasks"
-      :upload-in-progress-count="uploadInProgressCount"
       :reduce-icon="reduceIcon"
       @panel-drag-start="onUploadPanelDragStart"
       @bubble-click="onUploadBubbleClick"
       @toggle-panel="toggleUploadPanel"
-      @open-picker="uploadPanelUiRef?.openFilePicker()"
-      @cancel-task="cancelUploadTask"
       @file-selected="onUploadFilesPicked"
     />
 
     <ImageViewer
       v-model:visible="viewerVisible"
       :images="viewerImages"
+      :preview-src="viewerToolbarItem?.src"
       :live-video-urls="viewerLiveVideoUrls"
       :item-ids="viewerImageItemIds"
       :initial-index="viewerInitialIndex"
@@ -129,6 +125,7 @@
 
     <VideoViewer
       v-model:visible="videoViewerVisible"
+      :suspended="editDialogOpen"
       :videos="videoViewerUrls"
       :item-ids="videoViewerItemIds"
       :initial-index="videoViewerInitialIndex"
@@ -182,6 +179,7 @@
     </FileDetailViewer>
 
     <GalleryItemEditDialog
+      v-if="editDialogOpen"
       :open="editDialogOpen"
       :payload="editPayload"
       :transfer-options="editTransferOptions"
@@ -203,12 +201,12 @@ import GalleryEmptyStates from '@/views/gallery/GalleryEmptyStates.vue'
 import GalleryStage from '@/views/gallery/GalleryStage.vue'
 import GalleryUploadPanel from '@/views/gallery/GalleryUploadPanel.vue'
 import { FileDetailViewer } from '@/components/viewers'
-import GalleryItemEditDialog from '@/components/gallery/GalleryItemEditDialog.vue'
 import GalleryViewerToolbar from '@/views/gallery/GalleryViewerToolbar.vue'
 import { VIEWER_Z } from '@/components/viewers/shared/viewerLayers'
 import { useGalleryViewState } from '@/views/gallery/composables'
 import reduceIcon from '@/assets/icon/reduce.svg'
 
+const GalleryItemEditDialog = defineAsyncComponent(() => import('@/components/gallery/GalleryItemEditDialog.vue'))
 const ImageViewer = defineAsyncComponent(() => import('@/components/viewers/ImageViewer.vue'))
 const VideoViewer = defineAsyncComponent(() => import('@/components/viewers/VideoViewer.vue'))
 
@@ -216,7 +214,6 @@ const props = defineProps<{
   folderKey: string
 }>()
 
-const uploadPanelUiRef = ref<InstanceType<typeof GalleryUploadPanel>>()
 const viewerToolbarPinned = ref(false)
 
 const {
@@ -279,12 +276,9 @@ const {
   uploadPanelCollapsed,
   uploadPanelDragging,
   uploadPanelStyle,
-  uploadTasks,
-  uploadInProgressCount,
   onUploadPanelDragStart,
   onUploadBubbleClick,
   toggleUploadPanel,
-  cancelUploadTask,
   onUploadFilesPicked,
   viewerVisible,
   viewerImages,

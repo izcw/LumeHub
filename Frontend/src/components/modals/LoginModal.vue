@@ -33,7 +33,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
+import { useGalleryItemsSyncStore } from '@/stores/galleryItemsSync'
 import logo from '@/assets/images/logo3-text.png'
 import Button from '@/components/shared-ui/Button.vue'
 import Dialog from '@/components/shared-ui/Dialog.vue'
@@ -56,29 +57,34 @@ const itemSort = useGalleryItemSortStore()
 const previewItems = ref<GalleryDisplayItem[]>([])
 const error = ref('')
 const submitting = ref(false)
+const previewRevision = ref(0)
+const stopSync = useGalleryItemsSyncStore().subscribe(event => {
+  if (event.folder === 'kasumi' && auth.loginModalOpen) previewRevision.value++
+})
+onUnmounted(stopSync)
 
 watch(() => auth.loginModalOpen, () => { error.value = '' })
 
-watch([() => auth.loginModalOpen, () => nav.doc], async ([open, doc], _, onCleanup) => {
+watch([() => auth.loginModalOpen, () => nav.doc, previewRevision], async ([open, doc], _, onCleanup) => {
   previewItems.value = []
   if (!open || !doc) return
-  let cancelled = false
-  onCleanup(() => { cancelled = true })
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
   const folder = doc.categories
     .filter(group => folderAccessPolicyFrom(group) === 'open')
     .flatMap(group => group.subcategories ?? [])
     .find(sub => sub.folderKey === 'kasumi' && folderAccessPolicyFrom(sub) === 'open')
   if (!folder) return
   try {
-    const detail = await fetchCategoryDetail(folder.folderKey)
-    if (cancelled) return
+    const detail = await fetchCategoryDetail(folder.folderKey, { signal: controller.signal })
+    if (controller.signal.aborted) return
     itemSort.setServerDefault(folder.folderKey, detail.itemSortBy)
     previewItems.value = sortGalleryRows(detail.items, itemSort.effectiveMode(folder.folderKey))
       .slice(0, galleryPageSize(detail.layout?.pageSize))
       .filter(item => galleryCardSrc(item) && isGalleryImageItem({ fullSrc: item.url, mediaKind: item.mediaKind }))
       .map(item => ({
         id: item.id,
-        src: galleryCardSrc(item),
+        src: item.updatedAt ? galleryCardSrc(item) + '?_t=' + encodeURIComponent(item.updatedAt) : galleryCardSrc(item),
         fullSrc: item.url,
       }))
   } catch {

@@ -38,7 +38,8 @@ func (s *Store) writeTrashUnlocked(items []model.TrashEntry) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.trashPath(), raw, 0o644)
+	s.trashSnapshot = nil
+	return writeAtomicFile(s.trashPath(), raw)
 }
 
 func trashExpiresAt(deletedAt string) (time.Time, bool) {
@@ -147,11 +148,6 @@ func (s *Store) MoveCategoryItemToTrash(folderKey, itemID string) error {
 		return os.ErrNotExist
 	}
 
-	items = append(items[:idx], items[idx+1:]...)
-	if err := s.writeItemsUnlocked(folderKey, items); err != nil {
-		return err
-	}
-
 	trashItems, err := s.readTrashUnlocked()
 	if err != nil {
 		return err
@@ -163,8 +159,17 @@ func (s *Store) MoveCategoryItemToTrash(folderKey, itemID string) error {
 		Item:      target,
 	}
 	applyTrashCategoryMeta(&entry, major, sub)
-	trashItems = append(trashItems, entry)
-	return s.writeTrashUnlocked(trashItems)
+	// Publish the destination first. A failed metadata write must not leave
+	// the only reference to a file missing from both collections.
+	if err := s.writeTrashUnlocked(append(trashItems, entry)); err != nil {
+		return err
+	}
+	items = append(items[:idx], items[idx+1:]...)
+	if err := s.writeItemsUnlocked(folderKey, items); err != nil {
+		return errors.Join(err, s.writeTrashUnlocked(trashItems))
+	}
+	s.recordResourceDeltaUnlocked(0)
+	return nil
 }
 
 // ListTrashItems 返回回收站条目（会先清理过期项）。
@@ -368,6 +373,7 @@ func (s *Store) restoreTrashEntriesUnlocked(
 		existing[it.ID] = struct{}{}
 	}
 
+	originalCount := len(items)
 	restored := 0
 	for _, entry := range picked {
 		if _, dup := existing[entry.Item.ID]; dup {
@@ -381,11 +387,12 @@ func (s *Store) restoreTrashEntriesUnlocked(
 		return 0, false, os.ErrExist
 	}
 
-	if err := s.writeTrashUnlocked(kept); err != nil {
-		return 0, false, err
-	}
 	if err := s.writeItemsUnlocked(folderKey, items); err != nil {
 		return 0, false, err
 	}
+	if err := s.writeTrashUnlocked(kept); err != nil {
+		return 0, false, errors.Join(err, s.writeItemsUnlocked(folderKey, items[:originalCount]))
+	}
+	s.recordResourceDeltaUnlocked(0)
 	return restored, categoryRecreated, nil
 }

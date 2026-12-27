@@ -15,8 +15,9 @@
       <img src="@/assets/icon/drag.svg" alt="" width="14" height="14" aria-hidden="true" />
     </button>
     <PictureCard
-      :key="item.id"
+      :key="item.id + (item.updatedAt || item.src)"
       :src="item.src"
+      :item-id="resolveGalleryItemContext(item.id, galleryFolderKey ?? '').itemId"
       :viewer-full-src="item.fullSrc"
       :live-video-url="item.liveVideoUrl"
       :is-live-photo="item.isLivePhoto"

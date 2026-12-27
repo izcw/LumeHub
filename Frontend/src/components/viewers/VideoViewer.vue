@@ -68,6 +68,7 @@ import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 const props = defineProps<{
   visible: boolean
+  suspended?: boolean
   videos: string[]
   itemIds?: string[]
   initialIndex?: number
@@ -97,6 +98,9 @@ const chromeVisible = ref(false)
 const currentIndex = ref(0)
 const loadingVisible = ref(false)
 const videoRef = ref<HTMLVideoElement | null>(null)
+watch(() => props.suspended, (suspended) => {
+  if (suspended) videoRef.value?.pause()
+})
 const flyFrameRef = ref<HTMLElement | null>(null)
 
 let savedFromRect: DOMRect | null = null
@@ -413,7 +417,7 @@ function pauseCurrentVideo() {
 
 async function playCurrentVideo() {
   const video = videoRef.value
-  if (!video) return
+  if (!video || props.suspended) return
   try {
     await video.play()
   } catch {

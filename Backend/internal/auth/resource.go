@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"path"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,10 +15,10 @@ import (
 
 // ResourceDir 校验静态资源路径：加密目录校验 ?k= / ?vg= / ?vp=；私密目录直链不拦截。
 func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler {
-	fs := http.FileServer(root)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-cache, must-revalidate")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			fs.ServeHTTP(w, r)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		p := path.Clean("/" + r.URL.Path)
@@ -32,11 +31,11 @@ func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler
 		// 全局短链：/resource/{stem}（不含一级/二级目录）
 		if len(segs) == 1 {
 			if _, _, isFolder := st.LookupFolderInCategories(segs[0]); !isFolder {
-				if fk, rel, ok := resolveGlobalLinkStem(st, segs[0]); ok {
+				if fk, rel, rev, ok := resolveGlobalLinkStem(st, segs[0]); ok {
 					if !allowResourceAccess(m, st, r, w, fk) {
 						return
 					}
-					serveResourcePath(w, r, fs, "/"+fk+"/"+rel)
+					serveResourcePath(w, r, root, "/"+fk+"/"+rel, rev)
 					return
 				}
 			}
@@ -44,7 +43,7 @@ func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler
 
 		fk, tail, okPath := resolveFolderFromResourcePath(st, segs)
 		if !okPath {
-			fs.ServeHTTP(w, r)
+			http.NotFound(w, r)
 			return
 		}
 		if fk == ".." || strings.Contains(fk, "\\") {
@@ -68,14 +67,12 @@ func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler
 			return
 		}
 
-		internalPath := "/" + fk
-		if len(tail) > 0 {
-			internalPath = "/" + fk + "/" + strings.Join(tail, "/")
+		rel, rev, active := st.ActiveResource(fk, strings.Join(tail, "/"), false)
+		if !active {
+			http.NotFound(w, r)
+			return
 		}
-		if rewritten, ok := rewriteResourcePathByAlias(st, fk, tail); ok {
-			internalPath = rewritten
-		}
-		serveResourcePath(w, r, fs, internalPath)
+		serveResourcePath(w, r, root, "/"+fk+"/"+rel, rev)
 	})
 }
 
@@ -113,59 +110,29 @@ func allowResourceAccess(m *Manager, st *store.Store, r *http.Request, w http.Re
 	return true
 }
 
-func serveResourcePath(w http.ResponseWriter, r *http.Request, fs http.Handler, internalPath string) {
-	internalPath = path.Clean("/" + strings.TrimPrefix(internalPath, "/"))
-	r2 := r.Clone(r.Context())
-	u2 := *r.URL
-	u2.Path = internalPath
-	r2.URL = &u2
-	fs.ServeHTTP(w, r2)
+// Validate the current item before reusing bytes. Second-resolution dates alone
+// can return a stale 304 after two replacements in a single second.
+func serveResourcePath(w http.ResponseWriter, r *http.Request, root http.FileSystem, internalPath, revision string) {
+	file, err := root.Open(internalPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	version := fmt.Sprintf("%s\x00%s\x00%d\x00%d", internalPath, revision, info.Size(), info.ModTime().UnixNano())
+	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(version))))
+	http.ServeContent(w, r, info.Name(), time.Time{}, file)
 }
 
-func itemDisplayResourceRel(it model.Item) string {
-	if it.UseEdited {
-		if rel := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(it.EditedFilename)), "/"); rel != "" {
-			return rel
-		}
-	}
-	return strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(it.Filename)), "/")
-}
-
-func linkStem(name string) string {
-	base := filepath.Base(strings.TrimSpace(name))
-	return strings.TrimSuffix(base, filepath.Ext(base))
-}
-
-func itemMatchesResourceAlias(reqNorm string, it model.Item) bool {
-	fn := strings.Trim(strings.TrimSpace(filepath.ToSlash(it.Filename)), "/")
-	if fn != "" && normalizeResourceAlias(fn) == reqNorm {
-		return true
-	}
-	ln := strings.TrimSpace(it.LinkName)
-	if ln == "" {
-		return false
-	}
-	if normalizeResourceAlias(ln) == reqNorm {
-		return true
-	}
-	// 仅对单段别名（无 /）做 stem 匹配，避免 thumb/xxx.jpg 误命中 original/xxx.mp4。
-	if !strings.Contains(reqNorm, "/") {
-		stem := strings.ToLower(linkStem(ln))
-		if stem != "" && stem == reqNorm {
-			return true
-		}
-	}
-	return false
-}
-
-func resolveGlobalLinkStem(st *store.Store, alias string) (folderKey, rel string, ok bool) {
-	aliasNorm := strings.ToLower(strings.TrimSpace(alias))
-	if aliasNorm == "" || strings.Contains(aliasNorm, "/") || strings.Contains(aliasNorm, `\`) {
-		return "", "", false
-	}
+func resolveGlobalLinkStem(st *store.Store, alias string) (folderKey, rel, revision string, ok bool) {
 	doc, err := st.ReadCategories()
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	for _, maj := range doc.Categories {
 		for _, sub := range maj.Subcategories {
@@ -173,72 +140,20 @@ func resolveGlobalLinkStem(st *store.Store, alias string) (folderKey, rel string
 			if fk == "" {
 				continue
 			}
-			items, err := st.ReadItems(fk)
-			if err != nil {
-				continue
-			}
-			for _, it := range items {
-				ln := strings.TrimSpace(it.LinkName)
-				if ln == "" {
-					continue
-				}
-				stem := strings.ToLower(linkStem(ln))
-				if stem != aliasNorm && normalizeResourceAlias(ln) != aliasNorm {
-					continue
-				}
-				if rel := itemDisplayResourceRel(it); rel != "" {
-					return fk, rel, true
-				}
+			if rel, rev, ok := st.ActiveResource(fk, alias, true); ok {
+				return fk, rel, rev, true
 			}
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func rewriteResourcePathByAlias(st *store.Store, folderKey string, tail []string) (string, bool) {
-	if len(tail) == 0 {
+	rel, _, ok := st.ActiveResource(folderKey, strings.Join(tail, "/"), false)
+	if !ok {
 		return "", false
 	}
-	raw := strings.Trim(strings.Join(tail, "/"), "/")
-	if raw == "" || raw == "." || strings.Contains(raw, `\`) || strings.Contains(raw, "..") {
-		return "", false
-	}
-	items, err := st.ReadItems(folderKey)
-	if err != nil || len(items) == 0 {
-		return "", false
-	}
-	reqNorm := normalizeResourceAlias(raw)
-	// 缩略图路径须优先解析：thumb/{stem}.jpg 的文件名 stem 常与 linkName 相同，
-	// 若先走条目别名会误指向 original/*.mp4，浏览器按图片加载会失败并显示黑块。
-	for _, it := range items {
-		th := strings.Trim(strings.TrimSpace(filepath.ToSlash(it.Thumbnail)), "/")
-		if th == "" {
-			continue
-		}
-		eff := st.EffectiveThumbnailRel(folderKey, it.Thumbnail)
-		tn := normalizeResourceAlias(th)
-		en := normalizeResourceAlias(filepath.ToSlash(strings.TrimSpace(eff)))
-		if tn == reqNorm || en == reqNorm {
-			serve := strings.Trim(filepath.ToSlash(strings.TrimSpace(eff)), "/")
-			if serve == "" {
-				serve = th
-			}
-			return "/" + folderKey + "/" + serve, true
-		}
-	}
-	for _, it := range items {
-		original := strings.TrimLeft(filepath.ToSlash(it.Filename), "/")
-		if strings.HasPrefix(reqNorm, "original/") && normalizeResourceAlias(original) == reqNorm {
-			return "/" + folderKey + "/" + original, true
-		}
-		if !itemMatchesResourceAlias(reqNorm, it) {
-			continue
-		}
-		if rel := itemDisplayResourceRel(it); rel != "" {
-			return "/" + folderKey + "/" + rel, true
-		}
-	}
-	return "", false
+	return "/" + folderKey + "/" + rel, true
 }
 
 func resolveFolderFromResourcePath(st *store.Store, segs []string) (folderKey string, tail []string, ok bool) {
@@ -260,10 +175,4 @@ func resolveFolderFromResourcePath(st *store.Store, segs []string) (folderKey st
 		}
 	}
 	return "", nil, false
-}
-
-func normalizeResourceAlias(v string) string {
-	s := strings.Trim(strings.TrimSpace(v), "/")
-	s = filepath.ToSlash(s)
-	return strings.ToLower(s)
 }

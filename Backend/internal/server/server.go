@@ -6,7 +6,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"lumehub/internal/api"
 	"lumehub/internal/auth"
@@ -48,6 +50,9 @@ func NewMux() *http.ServeMux {
 	return mux
 }
 
+// Only Vite's content-addressed assets survive a release without revalidation.
+var hashedAsset = regexp.MustCompile(`-[a-zA-Z0-9_-]{8}\.[^./]+$`)
+
 func spaHandler(wwwDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -57,7 +62,7 @@ func spaHandler(wwwDir string) http.HandlerFunc {
 
 		urlPath := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
 		rel := strings.TrimPrefix(urlPath, "/")
-		if rel == "" || rel == "." {
+		if rel == "" || rel == "." || rel == "index.html" {
 			serveIndex(w, r, wwwDir)
 			return
 		}
@@ -65,6 +70,11 @@ func spaHandler(wwwDir string) http.HandlerFunc {
 		local := filepath.Join(wwwDir, filepath.FromSlash(rel))
 		fi, err := os.Stat(local)
 		if err == nil && !fi.IsDir() {
+			if strings.HasPrefix(urlPath, "/assets/") && hashedAsset.MatchString(filepath.Base(local)) {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			http.ServeFile(w, r, local)
 			return
 		}
@@ -75,11 +85,15 @@ func spaHandler(wwwDir string) http.HandlerFunc {
 
 func serveIndex(w http.ResponseWriter, r *http.Request, wwwDir string) {
 	index := filepath.Join(wwwDir, "index.html")
-	if _, err := os.Stat(index); err != nil {
+	file, err := os.Open(index)
+	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte("LumeHub: www/index.html 缺失。请在 Frontend 执行 npm run build（输出到 Backend/www），或设置环境变量 LUMEHUB_WWW。\n"))
 		return
 	}
-	http.ServeFile(w, r, index)
+	defer file.Close()
+	w.Header().Set("Cache-Control", "no-cache")
+	// Serve the current entrypoint even for a same-second release.
+	http.ServeContent(w, r, "index.html", time.Time{}, file)
 }

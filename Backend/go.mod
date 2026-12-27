@@ -12,6 +12,7 @@ require (
 require (
 	github.com/gen2brain/heic v0.4.8
 	github.com/go-jose/go-jose/v4 v4.1.3
+	github.com/m8rge/go-scaled-jpeg v1.2.0
 	golang.org/x/image v0.32.0
 )
 

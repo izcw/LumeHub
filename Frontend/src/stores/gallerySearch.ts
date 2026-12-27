@@ -15,7 +15,7 @@ export const GALLERY_CATEGORY_OPTIONS = [
   {
     id: 'image',
     label: '图片',
-    extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'bmp', 'avif', 'ico', 'heic'],
+    extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'bmp', 'avif', 'ico', 'heic', 'heif', 'jfif', 'tif', 'tiff'],
   },
   {
     id: 'video',
@@ -25,7 +25,7 @@ export const GALLERY_CATEGORY_OPTIONS = [
   {
     id: 'audio',
     label: '音频',
-    extensions: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma'],
+    extensions: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma', 'opus', 'oga'],
   },
   {
     id: 'archive',
@@ -35,7 +35,9 @@ export const GALLERY_CATEGORY_OPTIONS = [
   {
     id: 'document',
     label: '文档',
-    extensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'rtf', 'csv'],
+    extensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'rtf', 'csv',
+      'markdown', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'ini', 'toml', 'srt', 'vtt',
+      'css', 'js', 'ts', 'html', 'htm', 'sql', 'py', 'go'],
   },
 ] as const
 

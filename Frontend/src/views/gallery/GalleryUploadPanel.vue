@@ -1,126 +1,78 @@
 <template>
-  <div
-    v-if="siteFileDragActive && visible"
-    class="site-upload-drop-mask"
-    aria-hidden="true"
-  >
-    <div class="site-upload-drop-mask__inner">
+  <div v-if="siteFileDragActive && visible" class="site-upload-drop-mask" aria-hidden="true">
+    <div>
       <img src="@/assets/icon/upload.svg" alt="" width="24" height="24" />
-      <span>松开鼠标，上传文件</span>
+      松开鼠标，上传到当前画廊
     </div>
   </div>
-
-  <div
-    v-if="visible"
-    class="upload-float-panel"
-    :class="{ 'is-collapsed': collapsed, 'is-dragging': dragging }"
-    :style="panelStyle"
-  >
-    <button
-      v-if="collapsed"
-      type="button"
-      class="upload-float-panel__bubble"
-      aria-label="展开上传面板"
-      @pointerdown="$emit('panel-drag-start', $event)"
-      @click="$emit('bubble-click', $event)"
-    >
-      <img src="@/assets/icon/upload.svg" alt="" width="20" height="20" aria-hidden="true" />
+  <section v-if="visible" class="upload-float-panel" :class="{ 'is-collapsed': collapsed, 'is-dragging': dragging }"
+    :style="panelStyle" aria-label="文件上传">
+    <button v-if="collapsed" type="button" class="upload-float-panel__bubble" aria-label="展开上传面板"
+      @pointerdown="$emit('panel-drag-start', $event)" @click="$emit('bubble-click', $event)">
+      <img src="@/assets/icon/upload.svg" alt="" width="20" height="20" draggable="false" />
+      <span v-if="summary.pending || summary.errors" class="upload-count" :class="{ warning: summary.errors }">
+        {{ summary.pending || summary.errors }}
+      </span>
     </button>
     <template v-else>
-      <div class="upload-float-panel__toolbar">
-        <button
-          type="button"
-          class="upload-float-panel__drag-handle"
-          aria-label="拖拽上传面板"
-          @pointerdown="$emit('panel-drag-start', $event)"
-        >
-          <img src="@/assets/icon/drag.svg" alt="" width="14" height="14" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          class="upload-float-panel__toggle-btn"
-          aria-label="缩小上传面板"
-          @click="$emit('toggle-panel')"
-        >
-          <img :src="reduceIcon" alt="" width="14" height="14" aria-hidden="true" />
+      <div class="upload-header">
+        <div class="upload-drag" @pointerdown="$emit('panel-drag-start', $event)">
+          <img src="@/assets/icon/drag.svg" alt="" width="14" height="14" />
+          <strong>{{ tasks.length ? '上传任务' : '上传文件' }}</strong>
+          <span v-if="tasks.length">{{ summary.done }} / {{ tasks.length }}</span>
+        </div>
+        <button class="upload-collapse" type="button" aria-label="缩小上传面板" @click="$emit('toggle-panel')">
+          <img :src="reduceIcon" alt="" width="14" height="14" />
         </button>
       </div>
-      <div class="upload-float-panel__body">
-        <div class="upload-float-panel__hint">
-          拖入或点击上传；同主名图片 + MOV 将识别为实况图
+      <div v-if="!tasks.length" class="upload-hint">拖入或选择多个文件<br />同名的图片和 MOV 会合并为实况照片</div>
+      <template v-else>
+        <div class="upload-controls">
+          <button v-if="summary.running" type="button" @click="queue.pause()">全部暂停</button>
+          <button v-if="summary.resumable" type="button" @click="queue.resume()">
+            {{ summary.errors && !summary.paused ? '重试失败项' : '全部继续' }}
+          </button>
+          <span v-if="!summary.running && !summary.resumable">{{ summary.label }}</span>
+          <button v-if="summary.finished" type="button" class="clear" @click="queue.clearFinished()">清除已结束</button>
         </div>
-        <div class="upload-float-panel__upload-btn" @click="$emit('open-picker')">
-          <img src="@/assets/icon/upload.svg" alt="" width="18" height="18" aria-hidden="true" />
-          <span>{{
-            uploadInProgressCount > 0 ? `上传中 ${uploadInProgressCount}` : '上传文件'
-          }}</span>
-        </div>
-        <div v-if="tasks.length > 0" class="upload-float-panel__tasks">
-          <div
-            v-for="task in tasks"
-            :key="task.id"
-            class="upload-float-panel__task"
-            :class="{
-              'is-success': task.status === 'success',
-              'is-error': task.status === 'error',
-              'is-canceled': task.status === 'canceled',
-            }"
-          >
-            <div class="upload-float-panel__task-head">
-              <p class="upload-float-panel__task-name" :title="task.name">{{ task.name }}</p>
-              <span class="upload-float-panel__task-size">{{
-                formatUploadBytes(task.total)
-              }}</span>
-              <button
-                v-if="task.status === 'uploading'"
-                type="button"
-                class="upload-float-panel__task-cancel"
-                @click="$emit('cancel-task', task.id)"
-              >
-                取消
-              </button>
+        <div ref="list" class="upload-float-panel__tasks" @scroll="onScroll">
+          <div :style="{ height: tasks.length * rowHeight + 'px', position: 'relative' }">
+            <div class="upload-window" :style="{ transform: 'translateY(' + start * rowHeight + 'px)' }">
+              <div v-for="task in visibleTasks" :key="task.id" class="upload-float-panel__task" :data-status="task.status">
+                <div class="task-line">
+                  <span class="task-name" :title="task.name">{{ task.name }}</span>
+                  <div class="task-actions">
+                    <button v-if="canPause(task)" type="button" @click="queue.pause(task.id)">暂停</button>
+                    <button v-if="task.status === 'paused' || task.status === 'error'" type="button" @click="queue.resume(task.id)">
+                      {{ task.status === 'error' ? '重试' : '继续上传' }}
+                    </button>
+                    <button v-if="task.status === 'waiting'" type="button" @click="choose(task.id)">重选文件</button>
+                    <button v-if="!['saving', 'success', 'canceled'].includes(task.status)" type="button"
+                      @click="queue.cancel(task.id)">取消</button>
+                  </div>
+                </div>
+                <UploadTaskProgress :task="task" />
+              </div>
             </div>
-            <div class="upload-float-panel__task-progress">
-              <span
-                class="upload-float-panel__task-progress-fill"
-                :style="{ width: `${task.progress}%` }"
-              />
-            </div>
-            <p class="upload-float-panel__task-meta">
-              <template v-if="task.status === 'error'">
-                <span class="upload-float-panel__task-meta-lead"
-                  >{{ formatUploadBytes(task.total) }} ·
-                </span>
-                <span>{{ task.errorText || '上传失败' }}</span>
-              </template>
-              <span v-else-if="task.status === 'canceled'"
-                >{{ formatUploadBytes(task.total) }} · 已取消</span
-              >
-              <span v-else-if="task.status === 'success'" class="upload-float-panel__task-status"
-                >已完成</span
-              >
-              <span v-else
-                >{{ formatUploadBytes(task.loaded) }} / {{ formatUploadBytes(task.total) }} ·
-                {{ task.progress }}%</span
-              >
-            </p>
           </div>
         </div>
-        <input
-          ref="uploadPanelFileInputRef"
-          class="upload-float-panel__file-input"
-          type="file"
-          multiple
-          @change="onFileSelected"
-        />
+      </template>
+      <div class="upload-bottom">
+        <button class="upload-float-panel__upload-btn" type="button" @click="choose()">
+          <img src="@/assets/icon/upload.svg" alt="" width="17" height="17" />
+          {{ tasks.length ? '添加文件' : '选择文件' }}
+        </button>
       </div>
+      <input ref="input" type="file" hidden multiple @change="onFileSelected" />
     </template>
-  </div>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
-import type { UploadTask } from './types'
+import { computed, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { canPause, useUploadQueue } from '@/stores/uploadQueue'
+import UploadTaskProgress from '@/components/gallery/UploadTaskProgress.vue'
 
 defineProps<{
   siteFileDragActive: boolean
@@ -128,8 +80,6 @@ defineProps<{
   collapsed: boolean
   dragging: boolean
   panelStyle: Record<string, string | number>
-  tasks: UploadTask[]
-  uploadInProgressCount: number
   reduceIcon: string
 }>()
 
@@ -137,403 +87,143 @@ const emit = defineEmits<{
   'panel-drag-start': [event: PointerEvent]
   'bubble-click': [event: MouseEvent]
   'toggle-panel': []
-  'open-picker': []
-  'cancel-task': [taskId: string]
-  'file-selected': [files: FileList | null]
+  'file-selected': [files: File[], selectedId?: string]
 }>()
+const queue = useUploadQueue()
+const { tasks } = storeToRefs(queue)
+const input = ref<HTMLInputElement | null>(null)
+const list = ref<HTMLElement | null>(null)
+let selectedId: string | undefined
 
-const uploadPanelFileInputRef = ref<HTMLInputElement | null>(null)
-
-function formatUploadBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes === 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB'] as const
-  let v = bytes
-  let u = 0
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024
-    u++
+const summary = computed(() => {
+  let done = 0, finished = 0, paused = 0, running = 0, errors = 0, waiting = 0, restoring = 0
+  for (const task of tasks.value) {
+    if (task.status === 'success') done++
+    if (task.status === 'success' || task.status === 'canceled') finished++
+    if (task.status === 'paused') paused++
+    if (task.status === 'error') errors++
+    if (task.status === 'waiting') waiting++
+    if (task.status === 'restoring') restoring++
+    if (canPause(task)) running++
   }
-  const d = u === 0 ? 0 : v >= 100 ? 0 : v >= 10 ? 1 : 2
-  return `${v.toFixed(d)} ${units[u]}`
-}
-
-function onFileSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  emit('file-selected', input.files)
-}
-
-defineExpose({
-  openFilePicker() {
-    uploadPanelFileInputRef.value?.click()
-  },
+  const pending = tasks.value.length - finished - errors
+  return { done, pending, running, errors, paused, finished, resumable: paused + errors,
+    label: restoring ? '正在恢复本地文件' : waiting ? '请重选原文件' : pending ? '正在保存' : '上传已结束' }
 })
+
+// Only mount rows near the scroll position. The queue itself has no count limit.
+const rowHeight = 76
+const scrollTop = ref(0)
+const start = computed(() => Math.max(0, Math.floor(scrollTop.value / rowHeight) - 2))
+const visibleTasks = computed(() => tasks.value.slice(start.value, start.value + 10))
+function onScroll() { scrollTop.value = list.value?.scrollTop ?? 0 }
+watch([list, () => tasks.value.length], () => {
+  scrollTop.value = 0
+  if (list.value) list.value.scrollTop = 0
+})
+function choose(id?: string) {
+  selectedId = id
+  input.value?.click()
+}
+function onFileSelected(event: Event) {
+  const target = event.target as HTMLInputElement
+  const files = Array.from(target.files ?? [])
+  target.value = ''
+  emit('file-selected', files, selectedId)
+  selectedId = undefined
+}
 </script>
 
 <style scoped lang="scss">
 .site-upload-drop-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 2190;
-  background: rgba(43, 62, 117, 0.16);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.site-upload-drop-mask__inner {
-  min-width: 210px;
-  height: 84px;
-  border-radius: 14px;
-  border: 1px dashed rgba(76, 112, 255, 0.6);
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #2b3d76;
-  font-size: 14px;
-  font-weight: 600;
-
-  img {
-    width: 22px;
-    height: 22px;
-    display: block;
+  position: fixed; inset: 0; z-index: 2190; display: grid; place-items: center;
+  background: rgb(0 0 0 / 12%); pointer-events: none;
+  div {
+    display: flex; align-items: center; gap: 12px; padding: 24px; border-radius: 12px;
+    background: white; font-size: 14px; font-weight: 600; box-shadow: 0 8px 30px #0002;
   }
 }
-
 .upload-float-panel {
-  position: fixed;
-  z-index: 999;
-  transform-origin: bottom right;
-  border-radius: 14px;
-  background: linear-gradient(152deg, rgba(255, 255, 255, 0.9) 0%, rgba(249, 249, 255, 0.93) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.65);
-  box-shadow:
-    0 16px 32px rgba(15, 20, 40, 0.18),
-    0 2px 6px rgba(15, 20, 40, 0.12);
-  backdrop-filter: blur(8px);
-  overflow: hidden;
-  user-select: none;
-  transition:
-    box-shadow 0.25s ease,
-    transform 0.2s ease;
-
-  &::before {
-    content: '';
-    position: absolute;
-    width: 86px;
-    height: 86px;
-    top: -30px;
-    right: -26px;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(90, 130, 255, 0.24) 0%, rgba(90, 130, 255, 0) 72%);
-    pointer-events: none;
+  // WebKit can dispatch resize before the visual viewport has its final
+  // dimensions. The box and both drag offsets must still fit at that instant.
+  --vw: 100vw;
+  --vh: 100vh;
+  @supports (height: 100dvh) {
+    --vw: 100dvw;
+    --vh: 100dvh;
   }
-
-  &.is-dragging {
-    transform: scale(1.015);
-    box-shadow:
-      0 22px 36px rgba(15, 20, 40, 0.24),
-      0 4px 8px rgba(15, 20, 40, 0.16);
+  --start: max(16px, env(safe-area-inset-left, 0px));
+  --end: max(16px, env(safe-area-inset-right, 0px));
+  --top: max(16px, env(safe-area-inset-top, 0px));
+  --bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  --w: min(var(--panel-width), var(--vw) - var(--start) - var(--end));
+  --h: min(var(--panel-height), var(--vh) - var(--top) - var(--bottom));
+  width: var(--w);
+  height: var(--h);
+  right: clamp(var(--end), var(--panel-right), var(--vw) - var(--start) - var(--w));
+  bottom: clamp(var(--bottom), var(--panel-bottom), var(--vh) - var(--top) - var(--h));
+  position: fixed; z-index: 999; display: flex; flex-direction: column; box-sizing: border-box;
+  background: white; border: 1px solid #e5e5e8; border-radius: 14px; color: #161618;
+  box-shadow: 0 12px 44px rgb(0 0 0 / 12%), 0 2px 9px rgb(0 0 0 / 5%);
+  user-select: none; font-size: 13px; line-height: 1.4;
+  button {
+    appearance: none; cursor: pointer; border: 0; background: transparent;
+    font: inherit; color: inherit; padding: 0; border-radius: 6px;
+    &:focus-visible { outline: 2px solid #5378eb; outline-offset: 2px; }
   }
-
-  &.is-collapsed {
-    border-radius: 999px;
-    border-color: rgba(90, 130, 255, 0.42);
-    background: linear-gradient(
-      160deg,
-      rgba(255, 255, 255, 0.95) 0%,
-      rgba(236, 242, 255, 0.95) 100%
-    );
-    box-shadow:
-      0 14px 30px rgba(76, 112, 255, 0.28),
-      0 2px 8px rgba(15, 20, 40, 0.15);
-
-    &::before {
-      display: none;
-    }
+  &.is-collapsed { border-radius: 50%; box-shadow: 0 4px 20px #4465d12b; border-color: #c7d1f5; }
+  &.is-dragging { cursor: grabbing; }
+  .upload-float-panel__bubble {
+    width: 100%; height: 100%; display: grid; place-items: center;
+    cursor: grab; touch-action: none; border-radius: 50%;
+    > * { pointer-events: none; }
   }
 }
-
-.upload-float-panel__bubble {
-  width: 100%;
-  height: 100%;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: grab;
-  padding: 0;
-  transition:
-    transform 0.18s ease,
-    filter 0.18s ease;
-
-  img {
-    width: 20px;
-    height: 20px;
-    display: block;
-    object-fit: contain;
-  }
-
-  &:hover {
-    transform: scale(1.04);
-    filter: brightness(1.05);
-  }
+.upload-count {
+  position: absolute; right: -6px; top: -6px; min-width: 19px; padding: 0 5px; box-sizing: border-box;
+  font: 600 11px/19px system-ui; background: #121214; color: white; border-radius: 12px;
+  &.warning { background: #ae3226; }
 }
-
-.upload-float-panel.is-dragging .upload-float-panel__bubble {
-  cursor: grabbing;
-  transform: scale(1.03);
+.upload-header, .upload-drag, .upload-controls, .task-actions, .task-line { display: flex; align-items: center; }
+.upload-header { flex: none; height: 44px; padding: 0 10px 0 16px; }
+.upload-drag {
+  flex: 1; gap: 8px; cursor: grab; touch-action: none; height: 100%;
+  img { pointer-events: none; opacity: .54; }
+  strong { font-size: 15px; }
+  span { color: #777; font-variant-numeric: tabular-nums; font-size: 12px; }
 }
-
-.upload-float-panel__toolbar {
-  height: 32px;
-  padding: 0 7px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.6);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(244, 247, 255, 0.62) 100%);
+.upload-collapse { width: 32px; height: 32px; display: grid; place-items: center; }
+.upload-controls {
+  flex: none; height: 36px; font-size: 12px; gap: 12px; color: #68686c; padding: 0 16px;
+  button { height: 100%; }
+  .clear { margin-left: auto; }
 }
-
-.upload-float-panel__drag-handle,
-.upload-float-panel__toggle-btn {
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(255, 255, 255, 0.35);
-  cursor: pointer;
-  padding: 0;
-  transition:
-    background 0.2s ease,
-    transform 0.2s ease;
-
-  img {
-    width: 14px;
-    height: 14px;
-    display: block;
-    object-fit: contain;
-    -webkit-user-drag: none;
-  }
-
-  &:hover {
-    background: rgba(85, 120, 255, 0.13);
-    transform: translateY(-1px);
-  }
-}
-
-.upload-float-panel__drag-handle {
-  cursor: grab;
-}
-
-.upload-float-panel.is-dragging .upload-float-panel__drag-handle {
-  cursor: grabbing;
-}
-
-.upload-float-panel__body {
-  height: calc(100% - 32px);
-  padding: 8px 10px 10px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  overflow-y: auto;
-}
-
-.upload-float-panel__hint {
-  font-size: 11px;
-  line-height: 1.2;
-  letter-spacing: 0.02em;
-  color: #65708f;
-  text-align: center;
-}
-
-.upload-float-panel__upload-btn {
-  width: 100%;
-  height: 34px;
-  min-height: 34px;
-  border: 1px solid rgba(76, 112, 255, 0.34);
-  border-radius: 10px;
-  background: linear-gradient(160deg, #ffffff 0%, #eef2ff 100%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  user-select: none;
-  -webkit-user-drag: none;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #2c3d75;
-  cursor: pointer;
-  padding: 0;
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.25s ease,
-    border-color 0.25s ease;
-
-  img {
-    width: 16px;
-    height: 16px;
-    filter: saturate(1.08);
-    -webkit-user-drag: none;
-  }
-
-  &:hover {
-    border-color: rgba(76, 112, 255, 0.5);
-    box-shadow: 0 8px 15px rgba(76, 112, 255, 0.2);
-    transform: translateY(-1px);
-  }
-
-  &:active {
-    transform: translateY(0);
-  }
-}
-
-.upload-float-panel__tasks {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+.upload-hint { flex: 1; text-align: center; font-size: 12px; color: #68686c; line-height: 1.75; align-content: center; }
+.upload-float-panel__tasks { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; border-block: 1px solid #eee; }
+.upload-window { position: absolute; inset: 0 0 auto; }
 .upload-float-panel__task {
-  padding: 8px 10px;
-  border-radius: 12px;
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.55) 0%, rgba(241, 244, 255, 0.9) 100%);
-  border: 1px solid rgba(90, 110, 180, 0.2);
-  box-shadow: 0 2px 8px rgba(28, 40, 90, 0.06);
+  padding: 6px 16px; height: 76px; box-sizing: border-box; border-bottom: 1px solid #f2f2f3;
+  &[data-status='error'] { color: #ac3125; }
+  &[data-status='canceled'] { opacity: .56; }
 }
-
-.upload-float-panel__task-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
+.task-line { justify-content: space-between; gap: 8px; height: 31px; }
+.task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-name { font-weight: 500; }
+.task-actions { gap: 4px; font-size: 12px; button { padding: 6px; min-height: 30px; } }
+.upload-bottom { padding: 12px 16px 14px; }
+.upload-float-panel .upload-float-panel__upload-btn {
+  width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; height: 38px;
+  color: #fff; background: #111; font-size: 13px; font-weight: 500;
+  img { filter: brightness(0) invert(1); }
+  &:hover { background: #333; }
 }
-
-.upload-float-panel__task-name {
-  margin: 0;
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  color: #2a3358;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 1 1 auto;
-  min-width: 0;
+@media (hover: hover) {
+  .task-actions button:hover, .upload-collapse:hover { background: #f1f1f3; }
+  .upload-controls button:hover { color: #000; }
 }
-
-.upload-float-panel__task-size {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: #6b7394;
-  white-space: nowrap;
-}
-
-.upload-float-panel__task-cancel {
-  flex: 0 0 auto;
-  border: 1px solid rgba(208, 79, 79, 0.35);
-  background: rgba(255, 255, 255, 0.85);
-  color: #b24444;
-  font-size: 10px;
-  line-height: 1;
-  border-radius: 999px;
-  padding: 4px 9px;
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease;
-
-  &:hover {
-    background: #fff;
-    border-color: rgba(208, 79, 79, 0.55);
-  }
-}
-
-.upload-float-panel__task-progress {
-  margin-top: 7px;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(66, 87, 141, 0.12);
-  overflow: hidden;
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.6);
-}
-
-.upload-float-panel__task-progress-fill {
-  height: 100%;
-  display: block;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #5b7eff 0%, #94aeff 100%);
-  box-shadow: 0 0 8px rgba(91, 126, 255, 0.45);
-  transition: width 0.18s linear;
-}
-
-.upload-float-panel__task-meta {
-  margin: 6px 0 0;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: #5c6488;
-  line-height: 1.35;
-}
-
-.upload-float-panel__task-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  color: #1f7a55;
-  background: rgba(49, 178, 127, 0.12);
-  border: 1px solid rgba(49, 178, 127, 0.22);
-}
-
-.upload-float-panel__task.is-success .upload-float-panel__task-progress-fill {
-  background: linear-gradient(90deg, #2dad7a 0%, #5ed4a4 100%);
-  box-shadow: 0 0 6px rgba(45, 173, 122, 0.35);
-}
-
-.upload-float-panel__task.is-error .upload-float-panel__task-progress-fill {
-  background: linear-gradient(90deg, #d85b5b 0%, #f08989 100%);
-  box-shadow: 0 0 6px rgba(216, 91, 91, 0.35);
-}
-
-.upload-float-panel__task.is-error .upload-float-panel__task-meta {
-  color: #ae3d3d;
-}
-
-.upload-float-panel__task.is-canceled .upload-float-panel__task-progress-fill {
-  background: linear-gradient(90deg, #a3acbe 0%, #c3cad8 100%);
-  box-shadow: none;
-}
-
-.upload-float-panel__task-meta-lead {
-  color: #6b7394;
-}
-
-.upload-float-panel__file-input {
-  display: none;
-}
-
-@media (max-width: 640px) {
-  .upload-float-panel {
-    box-shadow:
-      0 12px 26px rgba(15, 20, 40, 0.2),
-      0 2px 6px rgba(15, 20, 40, 0.12);
-  }
+@media (max-width: 600px) {
+  .upload-float-panel__task { padding-inline: 12px; }
+  .upload-controls { gap: 8px; padding-inline: 12px; }
+  .task-actions button { min-height: 34px; }
 }
 </style>

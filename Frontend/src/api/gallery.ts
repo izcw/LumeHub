@@ -2,14 +2,10 @@ import { http } from '@/api/http'
 import type { ApiCategoriesDoc, ApiCategoryDetail, ApiCategoryItem, ApiLayout } from '@/api/types'
 import { getDeviceId } from '@/utils/deviceId'
 import { captureVideoPosterBlob, isVideoUploadFile } from '@/utils/videoPoster'
-import type { AxiosProgressEvent } from 'axios'
+import { makeUploadThumbnail } from '@/utils/thumbnail'
+import type { UploadFile } from '@/utils/uploadSource'
 
 export type MasonryPlacementMap = Record<string, { col: number; row: number }>
-
-/** 超过此大小走分片 + 断点续传（服务端合并）；总用量受存储配额限制 */
-const RESUMABLE_THRESHOLD_BYTES = 5 * 1024 * 1024
-/** 过大会阻塞主线程，仅对较小文件计算客户端 SHA-256 供服务端提前校验 */
-const CLIENT_SHA256_MAX_BYTES = 64 * 1024 * 1024
 
 export async function fetchCategories(): Promise<ApiCategoriesDoc> {
   const { data } = await http.get<ApiCategoriesDoc>('/api/categories')
@@ -18,7 +14,7 @@ export async function fetchCategories(): Promise<ApiCategoriesDoc> {
 
 export async function fetchCategoryDetail(
   folderKey: string,
-  opts?: { grant?: string; viewPassword?: string },
+  opts?: { grant?: string; viewPassword?: string; signal?: AbortSignal },
 ): Promise<ApiCategoryDetail> {
   const url = `/api/category/${encodeURIComponent(folderKey)}`
   const params: Record<string, string> = {}
@@ -31,6 +27,7 @@ export async function fetchCategoryDetail(
   }
   const { data } = await http.get<ApiCategoryDetail>(url, {
     params: Object.keys(params).length > 0 ? params : undefined,
+    signal: opts?.signal,
   })
   return data
 }
@@ -58,83 +55,26 @@ export async function patchCategoryItemOrder(
   })
 }
 
-async function sha256HexOptional(file: File): Promise<string | undefined> {
-  if (file.size > CLIENT_SHA256_MAX_BYTES) return undefined
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) return undefined
-  const buf = await file.arrayBuffer()
-  const digest = await subtle.digest('SHA-256', buf)
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-}
-
-type UploadSessionCreateRes = {
-  uploadId: string
-  chunkSize: number
-}
-
-type UploadSessionStatus = {
-  filename: string
-  size: number
-  chunkSize: number
-  totalChunks: number
-  received: number[]
-}
-
-function chunkByteLength(total: number, chunkSize: number, index: number, nChunks: number): number {
-  if (index < 0 || index >= nChunks) return 0
-  if (index === nChunks - 1) {
-    const r = total % chunkSize
-    return r === 0 ? chunkSize : r
-  }
-  return chunkSize
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms)
-  })
-}
-
-async function putChunkWithRetry(
-  url: string,
-  blob: Blob,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  let lastErr: unknown
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-    try {
-      await http.put(url, blob, {
-        signal,
-        timeout: 0,
-        headers: { 'Content-Type': 'application/octet-stream' },
-        maxBodyLength: Infinity,
-        maxContentLength: Infinity,
-      })
-      return
-    } catch (e) {
-      lastErr = e
-      if (attempt < 2) await sleep(380 * (attempt + 1))
-    }
-  }
-  throw lastErr
-}
-
-async function uploadVideoPosterIfNeeded(
+export async function completeUploadThumbnail(
   folderKey: string,
-  itemId: string,
-  file: File,
+  item: ApiCategoryItem,
+  file: UploadFile,
   signal?: AbortSignal,
-): Promise<void> {
-  if (!itemId || !isVideoUploadFile(file)) return
-  const poster = await captureVideoPosterBlob(file)
-  if (!poster) return
+): Promise<ApiCategoryItem> {
+  if (!item.id || signal?.aborted) return item
+  const missing = !item.thumbnailUrl || item.thumbnailUrl.includes('/thumb/preview/')
+  if (!missing) return item
+  let poster: Blob | null | undefined
+  if (!(file instanceof File)) poster = file.poster
+  else if (isVideoUploadFile(file)) poster = await captureVideoPosterBlob(file)
+  else if (item.mediaKind === 'image') poster = await makeUploadThumbnail(file, signal)
+  if (!poster || signal?.aborted) return item
+  const itemId = item.id
   const fd = new FormData()
+  fd.set('expectedUpdatedAt', item.updatedAt ?? '')
   fd.append('poster', poster, 'poster.jpg')
   try {
-    await http.post(
+    const { data } = await http.post<ApiCategoryItem>(
       `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/thumbnail`,
       fd,
       {
@@ -144,153 +84,10 @@ async function uploadVideoPosterIfNeeded(
         maxContentLength: Infinity,
       },
     )
+    return data
   } catch {
-    /* 封面失败不影响主文件已入�?*/
-  }
-}
-
-async function deleteUploadSession(folderKey: string, sessionId: string): Promise<void> {
-  try {
-    await http.delete(`/api/category/${encodeURIComponent(folderKey)}/upload/session/${encodeURIComponent(sessionId)}`)
-  } catch {
-    /* 清理失败忽略 */
-  }
-}
-
-async function uploadCategoryFileResumableInner(
-  folderKey: string,
-  file: File,
-  onProgress?: (progress: { loaded: number; total: number }) => void,
-  signal?: AbortSignal,
-  motionFile?: File,
-): Promise<void> {
-  const preHash = await sha256HexOptional(file)
-  const { data: created } = await http.post<UploadSessionCreateRes>(
-    `/api/category/${encodeURIComponent(folderKey)}/upload/session`,
-    {
-      filename: file.name,
-      size: file.size,
-      ...(preHash ? { sha256: preHash } : {}),
-    },
-    { timeout: 0, signal },
-  )
-  const uploadId = created.uploadId
-  const chunkSize = created.chunkSize
-  let finished = false
-  try {
-    const { data: status0 } = await http.get<UploadSessionStatus>(
-      `/api/category/${encodeURIComponent(folderKey)}/upload/session/${encodeURIComponent(uploadId)}`,
-      { timeout: 0, signal },
-    )
-    const nChunks = status0.totalChunks
-    const received = new Set<number>(status0.received)
-
-    const report = (loaded: number) => {
-      onProgress?.({ loaded, total: file.size + (motionFile?.size ?? 0) })
-    }
-
-    let loaded = 0
-    for (const i of received) {
-      loaded += chunkByteLength(file.size, chunkSize, i, nChunks)
-    }
-    report(loaded)
-
-    for (let i = 0; i < nChunks; i++) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-      if (received.has(i)) continue
-      const len = chunkByteLength(file.size, chunkSize, i, nChunks)
-      const start = i * chunkSize
-      const slice = file.slice(start, start + len)
-      const url = `/api/category/${encodeURIComponent(folderKey)}/upload/session/${encodeURIComponent(
-        uploadId,
-      )}/chunk/${i}`
-      await putChunkWithRetry(url, slice, signal)
-      received.add(i)
-      loaded += len
-      report(Math.min(loaded, file.size))
-    }
-
-    const { data: completed } = await http.post<{ id: string }>(
-      `/api/category/${encodeURIComponent(folderKey)}/upload/session/${encodeURIComponent(uploadId)}/complete`,
-      preHash ? { sha256: preHash } : {},
-      { timeout: 0, signal },
-    )
-    report(file.size)
-    if (completed?.id) {
-      await uploadVideoPosterIfNeeded(folderKey, completed.id, file, signal)
-    }
-    if (motionFile) {
-      await attachItemCompanion(folderKey, completed.id, motionFile, signal, (motionLoaded) => {
-        onProgress?.({
-          loaded: file.size + motionLoaded,
-          total: file.size + motionFile.size,
-        })
-      })
-    }
-    finished = true
-  } finally {
-    if (!finished) void deleteUploadSession(folderKey, uploadId)
-  }
-}
-
-export async function attachItemCompanion(
-  folderKey: string,
-  itemId: string,
-  motionFile: File,
-  signal?: AbortSignal,
-  onProgress?: (loaded: number) => void,
-): Promise<void> {
-  const fd = new FormData()
-  fd.append('rawFile', motionFile)
-  await http.post(
-    `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/companion`,
-    fd,
-    {
-      signal,
-      timeout: 0,
-      onUploadProgress: (evt: AxiosProgressEvent) => {
-        onProgress?.(evt.loaded ?? 0)
-      },
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity,
-    },
-  )
-}
-
-export async function uploadCategoryFile(
-  folderKey: string,
-  file: File,
-  onProgress?: (progress: { loaded: number; total: number }) => void,
-  signal?: AbortSignal,
-  motionFile?: File,
-): Promise<void> {
-  const totalBytes = file.size + (motionFile?.size ?? 0)
-  const report = (mainLoaded: number, motionLoaded = motionFile?.size ?? 0) => {
-    onProgress?.({ loaded: mainLoaded + motionLoaded, total: totalBytes })
-  }
-
-  if (file.size > RESUMABLE_THRESHOLD_BYTES) {
-    return uploadCategoryFileResumableInner(folderKey, file, onProgress, signal, motionFile)
-  }
-  const fd = new FormData()
-  fd.append('file', file)
-  if (motionFile) fd.append('rawFile', motionFile)
-  const { data: created } = await http.post<ApiCategoryItem>(
-    `/api/category/${encodeURIComponent(folderKey)}/upload`,
-    fd,
-    {
-      signal,
-      timeout: 0,
-      onUploadProgress: (evt: AxiosProgressEvent) => {
-        report(evt.loaded ?? 0, 0)
-      },
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity,
-    },
-  )
-  report(file.size, motionFile?.size ?? 0)
-  if (created?.id) {
-    await uploadVideoPosterIfNeeded(folderKey, created.id, file, signal)
+    // 原文件已上传。补图失败时仍可请求服务端预览。
+    return item
   }
 }
 
@@ -299,10 +96,13 @@ export type PatchCategoryItemBody = {
   title?: string
   tags?: string[]
   revertEdited?: boolean
+  expectedUpdatedAt?: string
 }
 
 export async function deleteCategoryItem(folderKey: string, itemId: string): Promise<void> {
-  await http.delete(`/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}`)
+  await http.delete(
+    `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}`,
+  )
 }
 
 export async function transferCategoryItem(
@@ -316,51 +116,114 @@ export async function transferCategoryItem(
   )
 }
 
-export async function patchCategoryItem(
-  folderKey: string,
-  itemId: string,
-  body: PatchCategoryItemBody,
-): Promise<import('@/api/types').ApiCategoryItem> {
-  const { data } = await http.patch<import('@/api/types').ApiCategoryItem>(
-    `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}`,
-    body,
+async function patchCategoryItem(target: EditTarget, body: PatchCategoryItemBody) {
+  const { url, params } = editRequest(target)
+  const { data } = await http.patch<ApiCategoryItem>(
+    url,
+    { ...body, expectedUpdatedAt: target.updatedAt ?? '' },
+    { params },
   )
   return data
 }
 
-export async function patchCategoryItemWithFile(
-  folderKey: string,
-  itemId: string,
-  file: File,
-  fields?: { linkName?: string; title?: string; tags?: string },
-  opts?: { saveMode?: 'edit' | 'replace'; signal?: AbortSignal },
-): Promise<import('@/api/types').ApiCategoryItem> {
+export interface ArchiveEntry {
+  index: number
+  name: string
+  size: number
+}
+export type OfficeRun = { id: string; part: string; text: string }
+export interface ResourceEditorInfo {
+  office?: { runs: OfficeRun[]; next?: string }
+  updatedAt: string
+  mediaOutput?: string
+  entries?: ArchiveEntry[]
+}
+export interface ResourceEdit {
+  file?: File
+  replace?: boolean
+  poster?: Blob
+  clip?: { start: number; end: number; mute: boolean }
+  archive?: { changes: Record<number, string>; add: string[] }
+  additions?: File[]
+  office?: { changes: Record<string, string> }
+}
+
+export type EditFields = { linkName?: string; title: string; tags: string[] }
+export type EditTarget = { folderKey: string; itemId: string; fullSrc: string; updatedAt?: string }
+
+export function editRequest(target: EditTarget) {
+  const url =
+    '/api/category/' +
+    encodeURIComponent(target.folderKey) +
+    '/items/' +
+    encodeURIComponent(target.itemId)
+  const source = new URL(target.fullSrc, location.origin).searchParams
+  const params = new URLSearchParams()
+  for (const key of ['k', 'vp', 'vg']) {
+    const value = source.get(key)
+    if (value) params.set(key, value)
+  }
+  return { url, params }
+}
+
+export async function fetchResourceEditorInfo(
+  target: EditTarget,
+  signal: AbortSignal,
+  page?: { cursor: string; find: string },
+) {
+  const { url, params } = editRequest(target)
+  if (page?.cursor) params.set('cursor', page.cursor)
+  if (page?.find) params.set('find', page.find)
+  const { data } = await http.get<ResourceEditorInfo>(url + '/editor', { params, signal })
+  if (data.updatedAt !== (target.updatedAt ?? '')) throw new Error('文件已更新，请重新打开编辑器')
+  return data
+}
+
+export async function saveResourceEdit(
+  target: EditTarget,
+  fields: EditFields,
+  edit?: ResourceEdit,
+  onProgress?: (percentage: number) => void,
+  signal?: AbortSignal,
+) {
+  if (!edit) {
+    return patchCategoryItem(target, fields)
+  }
+  const { url, params } = editRequest(target)
   const fd = new FormData()
-  fd.append('file', file)
-  fd.append('saveMode', opts?.saveMode ?? 'edit')
-  if (fields?.linkName != null) fd.append('linkName', fields.linkName)
-  if (fields?.title != null) fd.append('title', fields.title)
-  if (fields?.tags != null) fd.append('tags', fields.tags)
-  const { data } = await http.patch<import('@/api/types').ApiCategoryItem>(
-    `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}`,
-    fd,
-    {
-      signal: opts?.signal,
-      timeout: 0,
-      maxBodyLength: Infinity,
-      maxContentLength: Infinity,
+  fd.set('expectedUpdatedAt', target.updatedAt ?? '')
+  if (fields.linkName) fd.set('linkName', fields.linkName)
+  fd.set('title', fields.title)
+  fd.set('tagsJSON', JSON.stringify(fields.tags))
+  fd.set('saveMode', edit.replace ? 'replace' : 'edit')
+  if (edit.file) fd.set('file', edit.file)
+  if (edit.poster) fd.set('poster', edit.poster, 'cover.jpg')
+  if (edit.archive || edit.clip || edit.office)
+    fd.set(
+      'action',
+      JSON.stringify({ archive: edit.archive, clip: edit.clip, office: edit.office }),
+    )
+  for (const f of edit.additions ?? []) fd.append('addition', f)
+  const { data } = await http.patch<ApiCategoryItem>(url, fd, {
+    params,
+    signal,
+    timeout: 0,
+    maxBodyLength: Infinity,
+    maxContentLength: Infinity,
+    onUploadProgress: (event) => {
+      if (event.total) onProgress?.(Math.round((event.loaded * 100) / event.total))
     },
-  )
+  })
+  if (
+    edit.file &&
+    !edit.poster &&
+    (!data.thumbnailUrl || data.thumbnailUrl.includes('/thumb/preview/'))
+  ) {
+    return completeUploadThumbnail(target.folderKey, data, edit.file, signal)
+  }
   return data
 }
 
-export async function revertCategoryItemEdit(
-  folderKey: string,
-  itemId: string,
-): Promise<import('@/api/types').ApiCategoryItem> {
-  const { data } = await http.patch<import('@/api/types').ApiCategoryItem>(
-    `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}`,
-    { revertEdited: true },
-  )
-  return data
+export function revertCategoryItemEdit(target: EditTarget) {
+  return patchCategoryItem(target, { revertEdited: true })
 }

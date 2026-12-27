@@ -12,8 +12,11 @@
     "format": "prettier --write --experimental-cli src/"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@toast-ui/editor": "^3.2.2",
     "axios": "^1.9.0",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438",
     "pinia": "^3.0.4",
     "vue": "^3.5.32",
     "vue-router": "^5.0.4",

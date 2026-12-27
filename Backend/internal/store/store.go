@@ -2,11 +2,12 @@ package store
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"lumehub/internal/model"
 )
@@ -23,10 +24,18 @@ func lookupInDoc(doc *model.CategoriesDoc, folderKey string) (majorIdx, subIdx i
 }
 
 type Store struct {
-	dataDir  string
-	mu       sync.Mutex
-	sessMu   sync.Mutex
-	previews previewCache
+	dataDir          string
+	mu               sync.Mutex
+	sessMu           sync.Mutex
+	finalizing       map[string]*atomic.Int64 // guarded by sessMu, value is verified bytes
+	writers          map[string]map[int]bool
+	lastSessionSweep time.Time
+	libraryBytes     int64
+	libraryMeasured  time.Time
+	itemSnapshots    map[string]*itemSnapshot
+	categorySnapshot *categorySnapshot
+	trashSnapshot    *trashSnapshot
+	previews         previewCache
 }
 
 func New(dataDir string) *Store {
@@ -58,7 +67,7 @@ func ThumbRelForOriginal(originalRel string) string {
 		thumbExt = ".png"
 	}
 	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic",
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".tif", ".tiff", ".jfif", ".ico", ".svg",
 		".mp4", ".m4v", ".mov":
 		return filepath.ToSlash(filepath.Join("thumb", stem+thumbExt))
 	case ".webm", ".mkv", ".avi", ".wmv", ".flv":
@@ -92,11 +101,14 @@ func (s *Store) EffectiveThumbnailRel(folderKey, thumbRel string) string {
 	if stem == "" {
 		return ""
 	}
+	// Only search the active version's directory. A missing edit preview must
+	// never silently display the original (which may be uncropped).
+	dir := filepath.Dir(slash)
 	candidates := []string{
-		filepath.ToSlash(filepath.Join("thumb", stem+".jpg")),
-		filepath.ToSlash(filepath.Join("thumb", stem+".png")),
-		filepath.ToSlash(filepath.Join("thumb", stem+".jpeg")),
-		filepath.ToSlash(filepath.Join("thumb", stem+"-thumbnail.jpg")),
+		filepath.ToSlash(filepath.Join(dir, stem+".jpg")),
+		filepath.ToSlash(filepath.Join(dir, stem+".png")),
+		filepath.ToSlash(filepath.Join(dir, stem+".jpeg")),
+		filepath.ToSlash(filepath.Join(dir, stem+"-thumbnail.jpg")),
 	}
 	seen := map[string]struct{}{slash: {}}
 	for _, c := range candidates {
@@ -122,15 +134,29 @@ func (s *Store) itemsPath(folderKey string) string {
 func (s *Store) ReadCategories() (*model.CategoriesDoc, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := os.ReadFile(s.categoriesPath())
+	return s.readCategoriesUnlocked()
+}
+
+// Keep readers on the last complete document if writing the new one fails.
+func writeAtomicFile(path string, raw []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".metadata-*.tmp")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var doc model.CategoriesDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
+	defer os.Remove(f.Name())
+	if _, err = f.Write(raw); err == nil {
+		err = f.Chmod(0644)
 	}
-	return &doc, nil
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Store) writeCategoriesUnlocked(doc *model.CategoriesDoc) error {
@@ -138,7 +164,8 @@ func (s *Store) writeCategoriesUnlocked(doc *model.CategoriesDoc) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.categoriesPath(), raw, 0o644)
+	s.categorySnapshot = nil
+	return writeAtomicFile(s.categoriesPath(), raw)
 }
 
 func (s *Store) ReadItems(folderKey string) ([]model.Item, error) {
@@ -152,19 +179,11 @@ func (s *Store) ReadItems(folderKey string) ([]model.Item, error) {
 }
 
 func (s *Store) readItemsUnlocked(folderKey string) ([]model.Item, error) {
-	p := s.itemsPath(folderKey)
-	raw, err := os.ReadFile(p)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	snap, err := s.itemsSnapshotUnlocked(folderKey)
+	if err != nil || snap == nil {
 		return nil, err
 	}
-	var doc model.ItemsDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	return doc.Items, nil
+	return cloneItems(snap.items), nil
 }
 
 func (s *Store) writeItemsUnlocked(folderKey string, items []model.Item) error {
@@ -173,7 +192,22 @@ func (s *Store) writeItemsUnlocked(folderKey string, items []model.Item) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.itemsPath(folderKey), raw, 0o644)
+	path := s.itemsPath(folderKey)
+	before := fileBytes(path)
+	if err := writeAtomicFile(path, raw); err != nil {
+		return err
+	}
+	if !s.libraryMeasured.IsZero() {
+		s.libraryBytes += int64(len(raw)) - before
+	}
+	// Publish the new metadata immediately. The next upload in a batch should
+	// not have to re-read and decode the entire gallery from disk.
+	if fi, err := os.Stat(path); err == nil {
+		s.cacheItemsUnlocked(folderKey, fi, cloneItems(items))
+	} else {
+		delete(s.itemSnapshots, folderKey)
+	}
+	return nil
 }
 
 func (s *Store) UpdateCategoryLayout(folderKey string, layout model.Layout) (*model.Subcategory, error) {
@@ -270,13 +304,14 @@ func (s *Store) UpdateCategoryItemOrder(
 }
 
 func (s *Store) readCategoriesUnlocked() (*model.CategoriesDoc, error) {
-	raw, err := os.ReadFile(s.categoriesPath())
+	snap, err := s.categoriesSnapshotUnlocked()
 	if err != nil {
 		return nil, err
 	}
-	var doc model.CategoriesDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
+	doc := snap.doc
+	doc.Categories = make([]model.Category, len(snap.doc.Categories))
+	for i, c := range snap.doc.Categories {
+		doc.Categories[i] = cloneCategory(c)
 	}
 	return &doc, nil
 }
@@ -300,13 +335,14 @@ func (s *Store) GetCategoryByFolderKey(folderKey string) (*model.Subcategory, er
 func (s *Store) LookupFolderInCategories(folderKey string) (model.Category, model.Subcategory, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	doc, err := s.readCategoriesUnlocked()
+	snap, err := s.categoriesSnapshotUnlocked()
 	if err != nil {
 		return model.Category{}, model.Subcategory{}, false
 	}
-	mi, sj, ok := lookupInDoc(doc, folderKey)
+	mi, sj, ok := lookupInDoc(&snap.doc, folderKey)
 	if !ok {
 		return model.Category{}, model.Subcategory{}, false
 	}
-	return doc.Categories[mi], doc.Categories[mi].Subcategories[sj], true
+	major := cloneCategory(snap.doc.Categories[mi])
+	return major, major.Subcategories[sj], true
 }

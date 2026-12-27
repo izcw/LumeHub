@@ -39,13 +39,15 @@ func (s *Store) moveFolderItemsToTrashUnlocked(major model.Category, sub model.S
 		return 0, err
 	}
 	if err := s.writeItemsUnlocked(folderKey, nil); err != nil {
-		return 0, err
+		return 0, errors.Join(err, s.writeTrashUnlocked(trashItems[:len(trashItems)-len(items)]))
 	}
 	return len(items), nil
 }
 
 // DeleteCategorySub 删除子分类（画廊）；目录内条目移入回收站，磁盘文件保留。
 func (s *Store) DeleteCategorySub(majorID, subID int) (*model.CategoriesDoc, int, error) {
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -99,6 +101,8 @@ func (s *Store) DeleteCategorySub(majorID, subID int) (*model.CategoriesDoc, int
 
 // DeleteCategoryMajor 删除大分类（导航）；其下所有画廊条目移入回收站。
 func (s *Store) DeleteCategoryMajor(majorID int) (*model.CategoriesDoc, int, error) {
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

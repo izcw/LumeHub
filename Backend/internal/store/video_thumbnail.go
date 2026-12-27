@@ -17,9 +17,9 @@ import (
 )
 
 var videoExtSet = map[string]struct{}{
-	".mp4":  {},
-	".m4v":  {},
-	".mov":  {},
+	".mp4": {},
+	".m4v": {},
+	".mov": {},
 }
 
 var videoExtUnsupported = map[string]struct{}{
@@ -348,13 +348,22 @@ func GenerateGalleryThumbnail(
 	}
 	thumbPath := filepath.Join(resourceDir, filepath.FromSlash(thumbRel))
 
-	if len(payload) > 0 {
-		if img, ok := decodeGalleryRasterForThumbnail(payload, originalRel); ok {
-			if err := writeGalleryThumbnail(originalRel, payload, payloadSize, img, thumbPath); err == nil {
+	if isRasterSource(originalRel) {
+		if len(payload) > 0 {
+			if saveRasterThumbnail(thumbPath, bytes.NewReader(payload), int64(len(payload))) == nil {
 				return thumbRel
 			}
 			return ""
 		}
+		src, err := os.Open(sourceAbsPath)
+		if err != nil {
+			return ""
+		}
+		defer src.Close()
+		if saveRasterThumbnail(thumbPath, src, payloadSize) == nil {
+			return thumbRel
+		}
+		return ""
 	}
 
 	if isVideoOriginalExt(originalBaseExtLower(originalRel)) {

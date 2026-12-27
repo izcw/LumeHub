@@ -20,7 +20,7 @@
             <img
               v-if="slideLeftSrc"
               class="viewer-slide__img"
-              :src="slideLeftSrc"
+              :src="imageSource(slideLeftSrc)"
               decoding="sync"
               loading="eager"
               draggable="false"
@@ -32,7 +32,7 @@
             <img
               v-if="slideRightSrc"
               class="viewer-slide__img"
-              :src="slideRightSrc"
+              :src="imageSource(slideRightSrc)"
               decoding="sync"
               loading="eager"
               draggable="false"
@@ -55,25 +55,24 @@
             v-show="livePlaying"
             ref="liveVideoRef"
             class="viewer-fly__video"
-            :src="currentLiveVideoUrl"
+            :src="livePlaying ? currentLiveVideoUrl : undefined"
             muted
             playsinline
             loop
-            preload="metadata"
+            preload="none"
             @click.stop
           />
           <img
             ref="imgRef"
             class="viewer-fly__img"
             :class="{ 'is-live-hidden': livePlaying }"
-            :src="flyDisplaySrc"
+            :src="imageSource(flyDisplaySrc)"
             decoding="async"
             fetchpriority="high"
             loading="eager"
             draggable="false"
             alt=""
             @load="onImageLoad"
-            @error="onImageError"
           />
         </div>
       </div>
@@ -102,7 +101,24 @@
         </ViewerChrome>
       </Transition>
 
-      <ViewerLoading :visible="loadingVisible" />
+      <div
+        v-if="loading"
+        class="viewer-image-progress"
+        role="progressbar"
+        aria-label="原图加载进度"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="progress == null ? undefined : Math.floor(progress * 100)"
+      >
+        <span
+          :class="{ 'is-indeterminate': progress == null }"
+          :style="progress == null ? undefined : { transform: 'scaleX(' + progress + ')' }"
+        />
+      </div>
+      <div v-else-if="failed" class="viewer-image-error" role="status">
+        原图加载失败
+        <button type="button" @click.stop="loadOriginal">重试</button>
+      </div>
     </div>
   </Teleport>
 </template>
@@ -112,13 +128,14 @@ import { ref, computed, watch, onUnmounted, onMounted, nextTick } from 'vue'
 import type { CSSProperties } from 'vue'
 import iconLive from '@/assets/icon/live.svg?url'
 import ViewerChrome from './shared/ViewerChrome.vue'
-import ViewerLoading from './shared/ViewerLoading.vue'
+import { useOriginalImage } from './shared/useOriginalImage'
 import { useViewerEdgeNav } from './shared/useViewerEdgeNav'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 const props = defineProps<{
   visible: boolean
   images: string[]
+  previewSrc?: string
   liveVideoUrls?: (string | undefined)[]
   itemIds?: string[]
   initialIndex?: number
@@ -152,7 +169,8 @@ const internalVisible = ref(false)
 const maskVisible = ref(false)
 const chromeVisible = ref(false)
 const currentIndex = ref(0)
-const loadingVisible = ref(false)
+const original = useOriginalImage()
+const { loading, progress, failed } = original
 const imgRef = ref<HTMLImageElement | null>(null)
 const liveVideoRef = ref<HTMLVideoElement | null>(null)
 const livePlaying = ref(false)
@@ -269,11 +287,22 @@ function rememberNaturalSize(src: string, w: number, h: number) {
   naturalSizeCache.set(src, { w, h })
 }
 
-function viewerSrcMatches(candidate: string, src: string) {
+function imageSource(key: string) {
+  const frame = original.frames.get(key)
+  if (frame) return frame.src || undefined
+  // A touch peek is thumbnail-only. Other keys may be stale original URLs.
+  if (key && (key === props.adjacentPrevSrc || key === props.adjacentNextSrc || key === props.previewSrc)) {
+    return key
+  }
+  return undefined
+}
+
+function viewerSrcMatches(candidate: string, key: string) {
+  const src = imageSource(key)
   if (!candidate || !src) return false
   if (candidate === src) return true
   try {
-    return candidate.endsWith(src) || src.endsWith(candidate)
+    return candidate === new URL(src, document.baseURI).href
   } catch {
     return false
   }
@@ -296,15 +325,6 @@ function rectForSrc(src: string, el: HTMLImageElement | null = null) {
   if (el && el.naturalWidth > 0 && imageElMatchesSrc(el, src)) {
     rememberNaturalSize(src, el.naturalWidth, el.naturalHeight)
     return computeContainRect(el.naturalWidth, el.naturalHeight, vw, vh)
-  }
-
-  if (src) {
-    const probe = new Image()
-    probe.src = src
-    if (probe.complete && probe.naturalWidth > 0) {
-      rememberNaturalSize(src, probe.naturalWidth, probe.naturalHeight)
-      return computeContainRect(probe.naturalWidth, probe.naturalHeight, vw, vh)
-    }
   }
 
   return { left: 0, top: 0, width: vw, height: vh }
@@ -357,6 +377,8 @@ function applyFlyFrameFromSlideImg(img: HTMLImageElement) {
 }
 
 async function activateSlideDisplayMode() {
+  if (!props.visible || switching || touchDragging) return
+  const gen = viewerGeneration
   const src = props.images[currentIndex.value] ?? ''
   slideLeftSrc.value = src
   slideRightSrc.value = src
@@ -366,7 +388,7 @@ async function activateSlideDisplayMode() {
   flyDisplaySrcOverride.value = null
   await nextTick()
   await waitSlideImgPaintReady(src, 'left')
-  slideMode.value = true
+  if (gen === viewerGeneration && props.visible && !switching) slideMode.value = true
 }
 
 async function syncFlyFromSlideForExit() {
@@ -391,9 +413,9 @@ function finalizeSlideNav(newSrc: string, onDone?: () => void) {
   slideTrackOffset.value = 0
   slideActive.value = true
   slideMode.value = true
-  loadingVisible.value = false
   switching = false
   flyDisplaySrcOverride.value = null
+  original.releaseOld()
   onDone?.()
 }
 
@@ -413,6 +435,8 @@ async function waitSlideImgPaintReady(src: string, cell: 'left' | 'right', maxMs
   if (!img || !viewerSrcMatches(img.src, src)) return
 
   await waitForNaturalSize(img, maxMs)
+  // A slow thumbnail must not lock navigation while the original downloads.
+  if (!img.complete || !viewerSrcMatches(img.src, src)) return
   if (typeof img.decode === 'function') {
     try {
       await img.decode()
@@ -468,9 +492,9 @@ async function finalizeSlideNavAfterTransition(newSrc: string, direction: 'left'
 
   slideActive.value = true
   slideMode.value = true
-  loadingVisible.value = false
   switching = false
   flyDisplaySrcOverride.value = null
+  original.releaseOld()
   onDone?.()
 }
 
@@ -685,6 +709,7 @@ function restoreFlyFrameForSrc(src: string) {
 
 async function playSlideTransition(oldSrc: string, newSrc: string, direction: 'left' | 'right') {
   if (switching || !oldSrc || !newSrc || oldSrc === newSrc) return
+  viewerGeneration++
   const transitionGen = ++slideTransitionGeneration
   switching = true
   resetWheelAccum()
@@ -709,10 +734,8 @@ async function playSlideTransition(oldSrc: string, newSrc: string, direction: 'l
   void slideTrackRef.value?.offsetWidth
 
   const incomingCell = goingNext ? 'right' : 'left'
-  loadingVisible.value = !getSlideCellImg(incomingCell)?.complete
   await waitSlideImgPaintReady(newSrc, incomingCell)
   if (transitionGen !== slideTransitionGeneration) return
-  loadingVisible.value = false
 
   slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
   await nextFrame()
@@ -738,6 +761,7 @@ function emitEdgeNavigate(direction: 'prev' | 'next') {
 }
 
 function prevImage() {
+  if (switching && !pendingTouchEdgeNav) return
   if (currentIndex.value <= 0) {
     emitEdgeNavigate('prev')
     return
@@ -746,6 +770,7 @@ function prevImage() {
 }
 
 function nextImage() {
+  if (switching && !pendingTouchEdgeNav) return
   if (currentIndex.value >= props.images.length - 1) {
     emitEdgeNavigate('next')
     return
@@ -766,11 +791,6 @@ function onImageLoad() {
       restoreFlyFrameForSrc(src)
     }
   }
-  if (!slideActive.value) loadingVisible.value = false
-}
-
-function onImageError() {
-  if (!slideActive.value) loadingVisible.value = false
 }
 
 function onSlideImgLoad(event: Event) {
@@ -785,15 +805,21 @@ function onSlideImgLoad(event: Event) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (!internalVisible.value || switching) return
-  if (e.key === 'ArrowLeft') prevImage()
-  else if (e.key === 'ArrowRight') nextImage()
-  else if (e.key === 'Escape') close()
+  if (!internalVisible.value || !props.visible) return
+  if (e.key === 'Escape') close()
+  else if (!switching && e.key === 'ArrowLeft') prevImage()
+  else if (!switching && e.key === 'ArrowRight') nextImage()
 }
 
 watch(internalVisible, (open) => {
   if (open) window.addEventListener('keydown', onKeydown)
-  else window.removeEventListener('keydown', onKeydown)
+  else {
+    window.removeEventListener('keydown', onKeydown)
+    original.clear()
+    naturalSizeCache.clear()
+    slideLeftSrc.value = ''
+    slideRightSrc.value = ''
+  }
 })
 
 function handleResize() {
@@ -825,6 +851,7 @@ onUnmounted(() => {
   cleanupTouchDragListeners()
   if (resizeTimer) clearTimeout(resizeTimer)
   slideTransitionGeneration++
+  viewerGeneration++
   unlockScroll()
 })
 
@@ -852,7 +879,6 @@ watch(
       const idx = Math.max(0, Math.min(props.initialIndex ?? 0, props.images.length - 1))
       currentIndex.value = idx
 
-      loadingVisible.value = true
       chromeVisible.value = false
       maskVisible.value = false
       slideActive.value = false
@@ -892,7 +918,6 @@ watch(
 
       chromeVisible.value = false
       maskVisible.value = false
-      loadingVisible.value = false
       switching = true
       const wasSlideMode = slideMode.value
       pendingTouchEdgeNav = null
@@ -972,6 +997,16 @@ const navEligible = computed(() => displayTotal.value > 1)
 const showPrevBtn = computed(() => navEligible.value && displayCurrent.value > 1)
 const showNextBtn = computed(() => navEligible.value && displayCurrent.value < displayTotal.value)
 const currentImage = computed(() => props.images[currentIndex.value] || '')
+
+function loadOriginal() {
+  if (props.visible) void original.load(currentImage.value, props.previewSrc)
+}
+
+watch([() => props.visible, currentImage], ([visible]) => {
+  if (visible) loadOriginal()
+  else original.cancel()
+}, { immediate: true })
+
 const flyDisplaySrc = computed(() => flyDisplaySrcOverride.value ?? currentImage.value)
 const currentLiveVideoUrl = computed(() => {
   const urls = props.liveVideoUrls ?? []
@@ -1024,6 +1059,7 @@ function touchCanCommit(mode: 'next' | 'prev') {
 }
 
 function beginTouchDrag(mode: 'next' | 'prev') {
+  viewerGeneration++
   const vw = window.innerWidth
   const currentSrc = props.images[currentIndex.value] ?? ''
   const peek = (mode === 'next' ? props.adjacentNextSrc : props.adjacentPrevSrc) ?? ''
@@ -1043,7 +1079,6 @@ function beginTouchDrag(mode: 'next' | 'prev') {
 
   slideTrackTransition.value = 'none'
   slideActive.value = true
-  loadingVisible.value = false
   void slideTrackRef.value?.offsetWidth
 }
 
@@ -1094,7 +1129,6 @@ async function finalizeTouchDragSwitch(newSrc: string) {
   if (cell === 'left') slideLeftSrc.value = newSrc
   else slideRightSrc.value = newSrc
   await nextTick()
-  loadingVisible.value = !getSlideCellImg(cell)?.complete
   await waitSlideImgPaintReady(newSrc, cell)
   if (gen === slideTransitionGeneration) finalizeSlideNav(newSrc)
 }
@@ -1286,10 +1320,19 @@ function onViewerStageClick(event: MouseEvent) {
 watch(currentIndex, stopLivePlayback)
 
 watch(
-  () => props.images[0] ?? '',
-  (newSrc, oldSrc) => {
+  [() => props.images[0] ?? '', () => props.itemIds?.[0]],
+  ([newSrc, id], [oldSrc, oldId]) => {
     if (!internalVisible.value || !props.visible) return
-    if (!newSrc || !oldSrc || newSrc === oldSrc) return
+    if (!newSrc || !oldSrc || newSrc === oldSrc || !original.frames.has(oldSrc)) return
+    if (id && id === oldId) {
+      // The current resource was edited. Refresh it in place, without
+      // animating a slide to a different gallery position.
+      viewerGeneration++
+      slideTransitionGeneration++
+      stopLivePlayback()
+      finalizeSlideNav(newSrc)
+      return
+    }
     if (pendingTouchEdgeNav) {
       handoffTouchEdgeNav(newSrc)
       return
@@ -1301,6 +1344,68 @@ watch(
 
 <style scoped lang="scss">
 @use './shared/viewer-shell.scss';
+
+.viewer-image-progress {
+  position: absolute;
+  inset: auto auto env(safe-area-inset-bottom, 0px) 0;
+  width: 100vw;
+  z-index: 10003;
+  height: 3px;
+  overflow: hidden;
+  background: rgb(231 231 231 / 90%);
+  pointer-events: none;
+
+  span {
+    display: block;
+    height: 100%;
+    background: #000;
+    transform-origin: left;
+    transition: transform 160ms linear;
+  }
+
+  .is-indeterminate {
+    width: 28%;
+    animation: original-loading 1.25s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    span { transition: none; }
+    .is-indeterminate { animation: none; margin-inline: auto; }
+  }
+}
+
+@keyframes original-loading {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(360%); }
+}
+
+.viewer-image-error {
+  position: absolute;
+  left: 50%;
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  z-index: 10003;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 3px 16px #0002;
+  color: #555;
+  font-size: 14px;
+  white-space: nowrap;
+
+  button {
+    border: 0;
+    padding: 12px 4px;
+    font: inherit;
+    font-weight: 600;
+    color: #000;
+    background: transparent;
+    cursor: pointer;
+  }
+}
 
 .viewer-fly {
   position: fixed;

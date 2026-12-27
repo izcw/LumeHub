@@ -38,7 +38,8 @@ import {
 import { useCategoryNavStore } from '@/stores/categoryNav'
 import { useAuthStore } from '@/stores/auth'
 import { useGalleryItemSortStore } from '@/stores/galleryItemSort'
-import { useGalleryItemsSyncStore } from '@/stores/galleryItemsSync'
+import type { ApiCategoryItem } from '@/api/types'
+import { useGalleryItemsSyncStore, type GalleryChange } from '@/stores/galleryItemsSync'
 import { useDragSortEditStore } from '@/stores/dragSortEdit'
 import { useNavAddModalStore } from '@/stores/navAddModal'
 import { isMajorPlaceholderFolderKey } from '@/utils/categoryFolderKey'
@@ -76,12 +77,26 @@ const CARD_INTRO_ANIM_SEC = 0.45
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50, 100] as const
 
-/** Append ?_t=updatedAt for cache-busting after file replacement */
-function appendCacheBust(u: string, updatedAt?: string): string {
-  if (!u || !updatedAt) return u
-  return u + (u.includes('?') ? '&' : '?') + '_t=' + encodeURIComponent(updatedAt)
+function remoteRow(item: ApiCategoryItem, categoryName: string, folder?: string, grant = ''): GalleryRemoteRow {
+  const media = (value?: string) => {
+    if (!value) return ''
+    const sep = value.includes('?') ? '&' : '?'
+    const key = grant && !/[?&](k|vg|vp)=/.test(value) ? 'k=' + encodeURIComponent(grant) : ''
+    const version = item.updatedAt ? '_t=' + encodeURIComponent(item.updatedAt) : ''
+    const query = [key, version].filter(Boolean).join('&')
+    return query ? value + sep + query : value
+  }
+  return {
+    ...item,
+    id: folder ? folder + ':' + item.id : item.id,
+    url: media(item.url),
+    originalUrl: media(item.originalUrl),
+    editedUrl: media(item.editedUrl),
+    thumbnailUrl: media(item.thumbnailUrl),
+    liveVideoUrl: media(item.liveVideoUrl),
+    categoryName,
+  }
 }
-
 
 const NEW_ITEM_STYLE_BY_BATCH_INDEX: ReadonlyArray<Readonly<Record<string, string>>> = Array.from(
   { length: MAX_PAGE_SIZE },
@@ -143,59 +158,58 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   const globalPool = shallowRef<GalleryRemoteRow[]>([])
   const globalPoolLoading = ref(false)
   let globalPoolGen = 0
+  let globalController: AbortController | undefined
+  let categoryController: AbortController | undefined
+  let revision = 0
+  let disposed = false
 
   async function refreshGlobalPool() {
     const gen = ++globalPoolGen
+    globalController?.abort()
+    const controller = new AbortController()
+    globalController = controller
+    const before = revision
     globalPoolLoading.value = true
     try {
       if (!categoryNavStore.loaded) {
         await categoryNavStore.fetchFromServer()
       }
+      if (gen !== globalPoolGen) return
       const cats = categoryNavStore.visibleLeafSubcategories
       if (cats.length === 0) {
         if (gen === globalPoolGen) globalPool.value = []
         return
       }
-      const settled = await Promise.allSettled(cats.map((c) => fetchCategoryDetail(c.folderKey)))
-      if (gen !== globalPoolGen) return
-      const rows: GalleryRemoteRow[] = []
-      for (const r of settled) {
-        if (r.status !== 'fulfilled') continue
-        const detail = r.value
-        const fk = detail.folderKey
-        for (const it of detail.items) {
-          rows.push({
-            id: `${fk}:${it.id}`,
-            url: appendCacheBust(it.url, it.updatedAt),
-            shortUrl: it.shortUrl,
-            linkName: it.linkName,
-            originalUrl: it.originalUrl,
-            editedUrl: it.editedUrl,
-            useEdited: it.useEdited,
-            format: it.format,
-            mediaKind: it.mediaKind,
-            isLivePhoto: it.isLivePhoto,
-            liveVideoUrl: it.liveVideoUrl,
-            categoryName: detail.name,
-            thumbnailUrl: it.thumbnailUrl
-              ? appendCacheBust(it.thumbnailUrl, it.updatedAt)
-              : undefined,
-            title: it.title,
-            tags: it.tags,
-            uploadedAt: it.uploadedAt,
-            updatedAt: it.updatedAt,
-            sort: it.sort,
-            masonryCol: it.masonryCol,
-            masonryRow: it.masonryRow,
-            fileSize: it.fileSize,
-          })
+      const results: GalleryRemoteRow[][] = []
+      let next = 0
+      const fetchNext = async () => {
+        while (next < cats.length && !controller.signal.aborted) {
+          const index = next++
+          const folder = cats[index]!.folderKey
+          try {
+            const detail = await fetchCategoryDetail(folder, { signal: controller.signal })
+            results[index] = detail.items.map(it => remoteRow(it, detail.name, folder))
+          } catch {
+            // A locked gallery must never contribute to global search.
+            results[index] = []
+          }
         }
       }
+      await Promise.all(Array.from({ length: Math.min(cats.length, 4) }, fetchNext))
+      if (gen !== globalPoolGen || controller.signal.aborted) return
+      if (before !== revision) {
+        queueRefresh()
+        return
+      }
+      const rows = results.flat()
       globalPool.value = rows
     } catch {
       if (gen === globalPoolGen) globalPool.value = []
     } finally {
-      if (gen === globalPoolGen) globalPoolLoading.value = false
+      if (gen === globalPoolGen) {
+        globalController = undefined
+        globalPoolLoading.value = false
+      }
     }
   }
 
@@ -332,13 +346,17 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
 
   const loadPage = async (page: number, opts?: LoadPageOpts) => {
     const source = orderedFilteredRows.value
+    const gen = ++loadPageGeneration
     if (source.length === 0) {
+      clearClearIsNewTimer()
       displayList.value = []
+      currentPage.value = 1
+      waterfallStageVisible.value = false
+      waterfallRendered.value = false
       return
     }
 
     const silent = opts?.silent ?? false
-    const gen = ++loadPageGeneration
     if (!silent) {
       waterfallRendered.value = false
       waterfallStageVisible.value = false
@@ -353,6 +371,11 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     const startIdx = (p - 1) * size
     const batch = source.slice(startIdx, startIdx + size)
 
+    // Preserve measured aspect ratios for unchanged thumbnails. Losing these
+    // on each insert causes the masonry columns (and videos) to remount.
+    const measured = silent
+      ? new Map(displayList.value.map(item => [item.src || item.fullSrc, item.masonryAspectHW]))
+      : undefined
     displayList.value = batch.map((row, i) => ({
       id: row.id || `${startIdx + i}`,
       fullSrc: row.url,
@@ -375,16 +398,19 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       cardDate: formatCardDateFromIso(row.uploadedAt || row.updatedAt),
       isNew: !silent,
       loadTime: Date.now(),
-      masonryAspectHW: isGalleryVideoItem({ fullSrc: row.url, mediaKind: row.mediaKind })
+      masonryAspectHW: measured?.get(galleryCardSrc(row) || row.url) ?? (isGalleryVideoItem({ fullSrc: row.url, mediaKind: row.mediaKind })
         ? 9 / 16
         : galleryMediaKindFromUrl(row.url) === 'image'
           ? 4 / 3
-          : 3 / 4,
+          : 3 / 4),
       masonryCol: row.masonryCol,
       masonryRow: row.masonryRow,
     }))
 
-    if (silent) return
+    if (silent) {
+      waterfallStageVisible.value = true
+      return
+    }
 
     await nextTick()
     if (gen !== loadPageGeneration) return
@@ -451,15 +477,6 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       void reloadGlobalSearchResults()
     },
     { deep: true },
-  )
-
-  watch(
-    globalPool,
-    () => {
-      if (!isGlobalSearchView.value || globalPoolLoading.value || loading.value) return
-      if (!hasActiveFilter.value) return
-      void loadPage(1)
-    },
   )
 
   let skipNextSortModeReload = false
@@ -1080,17 +1097,15 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     editPayload.value = null
   }
 
-  async function handleItemEditSaved() {
+  function handleItemEditSaved(item: ApiCategoryItem) {
+    const folder = editPayload.value?.folderKey
     messageStore.show('保存成功', 'success')
-    const fk = editPayload.value?.folderKey
-    if (isGlobalSearchView.value) {
-      await refreshGlobalPool()
-      void loadPage(currentPage.value)
-      return
-    }
-    if (fk === folderKey.value) {
-      await loadCategory()
-    }
+    if (folder) galleryItemsSyncStore.publish({ kind: 'upsert', folder, item })
+  }
+
+  function notifyTransfer(folder: string, id: string, target: string) {
+    galleryItemsSyncStore.publish({ kind: 'remove', folder, id })
+    galleryItemsSyncStore.markCategoryItemsChanged(target)
   }
 
   async function handleItemTransferFromEdit(targetFolderKey: string) {
@@ -1102,17 +1117,9 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     try {
       await transferCategoryItem(sourceFolderKey, itemId, targetFolderKey)
       messageStore.show('已转移', 'success')
+      closeAllViewers()
       closeItemEdit()
-      if (isGlobalSearchView.value) {
-        await refreshGlobalPool()
-      } else {
-        picRows.value = picRows.value.filter((row) => {
-          const ctx = resolveGalleryItemContext(row.id, folderKey.value)
-          return ctx.folderKey !== sourceFolderKey || ctx.itemId !== itemId
-        })
-      }
-      const lastPage = Math.max(1, Math.ceil(orderedFilteredRows.value.length / pageSize.value))
-      void loadPage(Math.min(currentPage.value, lastPage), { silent: true })
+      notifyTransfer(sourceFolderKey, itemId, targetFolderKey)
     } catch {
       messageStore.show('转移失败', 'error')
     } finally {
@@ -1125,17 +1132,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     try {
       await deleteCategoryItem(fk, itemId)
       messageStore.show('已移入回收站', 'success')
-      if (isGlobalSearchView.value) {
-        await refreshGlobalPool()
-      } else {
-        picRows.value = picRows.value.filter((row) => {
-          const ctx = resolveGalleryItemContext(row.id, folderKey.value)
-          return ctx.folderKey !== fk || ctx.itemId !== itemId
-        })
-      }
-      const lastPage = Math.max(1, Math.ceil(orderedFilteredRows.value.length / pageSize.value))
-      const page = Math.min(currentPage.value, lastPage)
-      void loadPage(page, { silent: true })
+      galleryItemsSyncStore.publish({ kind: 'remove', folder: fk, id: itemId })
     } catch {
       messageStore.show('删除失败', 'error')
     }
@@ -1214,16 +1211,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       await transferCategoryItem(payload.folderKey, payload.itemId, targetFolderKey)
       messageStore.show('已转移', 'success')
       closeItemTransfer()
-      if (isGlobalSearchView.value) {
-        await refreshGlobalPool()
-      } else {
-        picRows.value = picRows.value.filter((row) => {
-          const ctx = resolveGalleryItemContext(row.id, folderKey.value)
-          return ctx.folderKey !== payload.folderKey || ctx.itemId !== payload.itemId
-        })
-      }
-      const lastPage = Math.max(1, Math.ceil(orderedFilteredRows.value.length / pageSize.value))
-      void loadPage(Math.min(currentPage.value, lastPage), { silent: true })
+      notifyTransfer(payload.folderKey, payload.itemId, targetFolderKey)
     } catch {
       transferSubmitting.value = false
       messageStore.show('转移失败', 'error')
@@ -1295,7 +1283,8 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   })
   const showUploadFloatingPanel = computed(
     () =>
-      !isGlobalSearchView.value && authStore.canEditGallery && !accessBlocked.value,
+      !isGlobalSearchView.value && authStore.canEditGallery && !accessBlocked.value &&
+      !isMajorPlaceholderFolderKey(folderKey.value),
   )
 
   const {
@@ -1305,7 +1294,6 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   } = useGalleryUploadPanel({
     folderKey: () => folderKey.value,
     enabled: () => showUploadFloatingPanel.value,
-    onReloadCategory: () => loadCategory(),
   })
 
   function onLoginClick() {
@@ -1406,7 +1394,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       return
     }
     await refreshGlobalPool()
-    void loadPage(1)
+    if (isGlobalSearchView.value && !disposed) void loadPage(1)
   }
 
   async function loadGlobalSearchView() {
@@ -1417,112 +1405,256 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       if (!categoryNavStore.loaded) {
         await categoryNavStore.fetchFromServer()
       }
+      if (!isGlobalSearchView.value || disposed) return
       syncSearchFiltersFromRoute()
       if (!hasActiveFilter.value) {
         displayList.value = []
         return
       }
       await refreshGlobalPool()
+      if (!isGlobalSearchView.value || disposed) return
       void loadPage(1)
     } catch {
+      if (!isGlobalSearchView.value || disposed) return
       loadError.value = '无法加载搜索结果，请稍后再试。'
       globalPool.value = []
       displayList.value = []
     } finally {
-      loading.value = false
+      if (isGlobalSearchView.value) loading.value = false
     }
   }
 
-  async function loadCategory() {
+  let refreshTimer: number | undefined
+  let insertTimer: number | undefined
+  const inserts = new Map<string, GalleryRemoteRow>()
+  const pendingFolders = new Set<string>()
+  const invalidatedRows = new Set<string>()
+
+  // Keep keyboard navigation and delete/edit actions tied to the same asset
+  // even if another upload or tab has just changed its position in the list.
+  function redisplay() {
+    const previous = viewerToolbarItem.value
+    void loadPage(currentPage.value, { silent: true })
+    if (invalidatedRows.size) {
+      for (const item of displayList.value) invalidatedRows.delete(item.id)
+    }
+    if (!previous) return
+    const next = displayList.value.find(row => row.id === previous.id)
+    if (!next) closeAllViewers()
+    else if (next.fullSrc === previous.fullSrc) syncViewerNavIndex(next)
+    else openViewerForGalleryItem(next, null)
+  }
+
+  function flushInserts() {
+    window.clearTimeout(insertTimer)
+    insertTimer = undefined
+    if (!inserts.size || disposed) return
+    const rows = isGlobalSearchView.value ? globalPool : picRows
+    // A POST can arrive after another tab has already edited that file.
+    // Inserts must never replace an existing version. Resolve conflicting
+    // metadata against the server, without displaying the stale response.
+    for (const current of rows.value) {
+      const incoming = inserts.get(current.id)
+      if (!incoming) continue
+      inserts.delete(current.id)
+      if (current.updatedAt !== incoming.updatedAt) queueRefresh()
+      if (!inserts.size) return
+    }
+    rows.value = [...rows.value, ...inserts.values()]
+    inserts.clear()
+    redisplay()
+  }
+
+  function handleGalleryChange(change: GalleryChange) {
+    const { folder } = change
+    const global = isGlobalSearchView.value
+    if (!global && folder !== folderKey.value) return
+    const id = change.kind === 'upsert' ? change.item.id : change.id
+    const rowId = global ? folder + ':' + id : id
+    // Invalidate responses already in flight before they can restore a deleted
+    // entry or put the old thumbnail back. Keep any unsaved edits intact.
+    revision++
+    if (change.kind === 'reload') {
+      if (id && rowId) {
+        invalidatedRows.add(rowId)
+        inserts.delete(rowId)
+      }
+      queueRefresh(folder)
+      return
+    }
+    if (!rowId) return
+    const rows = global ? globalPool : picRows
+    if (change.kind === 'remove') {
+      invalidatedRows.add(rowId)
+      inserts.delete(rowId)
+      if (editPayload.value?.folderKey === folder && editPayload.value.itemId === id) closeItemEdit()
+      rows.value = rows.value.filter(row => row.id !== rowId)
+      redisplay()
+      return
+    }
+    // While an edit reload is pending (or after a deletion), a late
+    // upload/poster response cannot put the previous revision back.
+    if (invalidatedRows.has(rowId) || (change.created && inserts.has(rowId))) {
+      queueRefresh(folder)
+      return
+    }
+    const gallery = global ? categoryNavStore.visibleLeafSubcategories.find(c => c.folderKey === folder) : null
+    if (global && !gallery) return
+    const encrypted = folderResourceRequiresViewKeyByFolderKey(categoryNavStore.doc, folder)
+    const grant = encrypted && !global ? currentFolderViewGrant() : ''
+    if (encrypted && !grant) return
+    const row = remoteRow(change.item, gallery?.name || categoryDisplayName.value, global ? folder : undefined, grant)
+    // Edits are reflected synchronously. Coalesce newly uploaded records so a
+    // large batch triggers one filter/sort/layout pass per burst, not per file.
+    if (!change.created && rows.value.some(old => old.id === rowId)) {
+      inserts.delete(rowId)
+      rows.value = rows.value.map(old => old.id === rowId ? row : old)
+      redisplay()
+    } else {
+      inserts.set(rowId, row)
+      if (insertTimer === undefined) insertTimer = window.setTimeout(flushInserts, 70)
+    }
+  }
+
+  function queueRefresh(folder?: string) {
+    if (disposed) return
+    if (folder) pendingFolders.add(folder)
+    if (refreshTimer !== undefined) return
+    refreshTimer = window.setTimeout(async () => {
+      refreshTimer = undefined
+      const folders = Array.from(pendingFolders)
+      pendingFolders.clear()
+      if (disposed) return
+      if (!isGlobalSearchView.value) {
+        await loadCategory(true)
+        return
+      }
+      if (!hasActiveFilter.value) return
+      if (folders.length === 1 && !globalPoolLoading.value && globalPool.value.length) {
+        const target = folders[0]!
+        const before = revision
+        const gen = globalPoolGen
+        const rows = globalPool.value.filter(row => !row.id.startsWith(target + ':'))
+        if (categoryNavStore.visibleLeafSubcategories.some(c => c.folderKey === target)) {
+          try {
+            const detail = await fetchCategoryDetail(target)
+            rows.push(...detail.items.map(item => remoteRow(item, detail.name, target)))
+          } catch { /* Locked and removed folders drop out of the results. */ }
+        }
+        if (gen !== globalPoolGen || disposed || !isGlobalSearchView.value) return
+        if (before !== revision) { queueRefresh(target); return }
+        globalPool.value = rows
+      } else {
+        await refreshGlobalPool()
+      }
+      if (!disposed && isGlobalSearchView.value) redisplay()
+    }, 70)
+  }
+
+  async function loadCategory(background = false) {
+    if (disposed) return
+    categoryController?.abort()
     if (isGlobalSearchView.value) {
       await loadGlobalSearchView()
       return
     }
-    loading.value = true
-    loadError.value = ''
-    accessBlocked.value = false
+    const controller = new AbortController()
+    const { signal } = controller
+    categoryController = controller
+    const folder = folderKey.value
+    const before = revision
+    if (!background) {
+      loading.value = true
+      loadError.value = ''
+      accessBlocked.value = false
+    }
     const grant = currentFolderViewGrant()
     try {
-      if (!categoryNavStore.loaded) {
-        await categoryNavStore.fetchFromServer()
-      }
-      if (isMajorPlaceholderFolderKey(folderKey.value)) {
+      if (!categoryNavStore.loaded) await categoryNavStore.fetchFromServer()
+      if (signal.aborted) return
+      if (isMajorPlaceholderFolderKey(folder)) {
         picRows.value = []
         categoryDisplayName.value = ''
         return
       }
-      const detail = await fetchCategoryDetail(
-        folderKey.value,
-        grant ? { grant } : undefined,
-      )
+      const detail = await fetchCategoryDetail(folder, { grant, signal })
+      if (signal.aborted || folder !== folderKey.value) return
+      if (before !== revision) { queueRefresh(folder); return }
+      loadError.value = ''
+      accessBlocked.value = false
       pageSizeHydrating = true
       pageSize.value = galleryPageSize(detail.layout?.pageSize)
       pageSizeHydrating = false
-      itemSortStore.setServerDefault(folderKey.value, detail.itemSortBy)
-      await nextTick()
+      itemSortStore.setServerDefault(folder, detail.itemSortBy)
       categoryDisplayName.value = detail.name
-      picRows.value = detail.items.map((it) => ({
-        id: it.id,
-        url: appendCacheBust(it.url, it.updatedAt),
-        shortUrl: it.shortUrl,
-        linkName: it.linkName,
-        originalUrl: it.originalUrl,
-        editedUrl: it.editedUrl,
-        useEdited: it.useEdited,
-        format: it.format,
-        mediaKind: it.mediaKind,
-        isLivePhoto: it.isLivePhoto,
-        liveVideoUrl: it.liveVideoUrl,
-        categoryName: detail.name,
-        thumbnailUrl: it.thumbnailUrl
-          ? appendCacheBust(it.thumbnailUrl, it.updatedAt)
-          : undefined,
-        title: it.title,
-        tags: it.tags,
-        uploadedAt: it.uploadedAt,
-        updatedAt: it.updatedAt,
-        sort: it.sort,
-        masonryCol: it.masonryCol,
-        masonryRow: it.masonryRow,
-        fileSize: it.fileSize,
-      }))
-      void loadPage(1)
+      picRows.value = detail.items.map(it => remoteRow(it, detail.name))
+      if (background) redisplay()
+      else void loadPage(1)
     } catch (e) {
+      if (signal.aborted || folder !== folderKey.value) return
+      if (before !== revision) { queueRefresh(folder); return }
       if (axios.isAxiosError(e) && e.response?.status === 403) {
         accessBlocked.value = true
         const body = e.response.data as { requiresPassword?: boolean } | undefined
         accessBlockedMode.value = body?.requiresPassword ? 'password' : 'auth'
-        if (body?.requiresPassword && grant) {
-          clearGalleryViewGrant(folderKey.value)
-        }
-        picRows.value = []
+        if (body?.requiresPassword && grant) clearGalleryViewGrant(folder)
+      } else if (background && axios.isAxiosError(e) && !e.response) {
+        return
       } else {
         loadError.value = '无法加载该分类，请确认后端已启动且数据目录正确。'
-        picRows.value = []
       }
+      closeAllViewers()
+      picRows.value = []
+      displayList.value = []
     } finally {
-      loading.value = false
-      await nextTick()
+      if (!signal.aborted) {
+        loading.value = false
+        categoryController = undefined
+      }
     }
   }
 
-  watch(folderKey, () => {
-    if (isGlobalSearchView.value) void loadGlobalSearchView()
-    else void loadCategory()
-  })
+  function stopPendingChanges() {
+    window.clearTimeout(insertTimer)
+    window.clearTimeout(refreshTimer)
+    refreshTimer = insertTimer = undefined
+    inserts.clear()
+    pendingFolders.clear()
+    invalidatedRows.clear()
+    categoryController?.abort()
+    globalController?.abort()
+    globalPoolGen++
+    globalPoolLoading.value = false
+  }
 
+  watch(folderKey, () => {
+    stopPendingChanges()
+    closeAllViewers()
+    closeItemEdit()
+    picRows.value = []
+    displayList.value = []
+    void loadCategory()
+  })
+  const unsubscribeChanges = galleryItemsSyncStore.subscribe(handleGalleryChange)
+  const onPageReturn = (e: PageTransitionEvent) => { if (e.persisted) queueRefresh() }
+  const onReconnect = () => queueRefresh()
+  let hiddenSince = 0
+  function onVisibilityChange() {
+    if (document.hidden) {
+      hiddenSince = Date.now()
+      return
+    }
+    // Recheck changes made on a different device after returning to the app.
+    if (hiddenSince && Date.now() - hiddenSince > 15_000) queueRefresh()
+    hiddenSince = 0
+  }
+
+  // A session refresh can switch between two signed-in editors. Never
+  // leave one account's pending file and draft in the next account's form.
   watch(
-    () => galleryItemsSyncStore.reloadNonce,
-    async () => {
-      const needCategory = galleryItemsSyncStore.takeFolderDirty(folderKey.value)
-      const needGlobal = galleryItemsSyncStore.takeGlobalPoolDirty()
-      if (needCategory) {
-        await loadCategory()
-      }
-      if (needGlobal && isGlobalSearchView.value) {
-        await refreshGlobalPool()
-        void loadPage(currentPage.value, { silent: true })
-      }
+    () => authStore.canEditGallery ? authStore.currentUser?.id : undefined,
+    (_, previous) => {
+      if (previous && editDialogOpen.value) closeItemEdit()
     },
   )
 
@@ -1530,6 +1662,12 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     () => authStore.authenticated,
     async (ok, previous) => {
       if (!ok && previous) {
+        stopPendingChanges()
+        closeAllViewers()
+        closeItemEdit()
+        globalPool.value = []
+        picRows.value = []
+        displayList.value = []
         await loadCategory()
         return
       }
@@ -1541,11 +1679,15 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       }
       if (isGlobalSearchView.value) {
         await refreshGlobalPool()
+        redisplay()
       }
     },
   )
 
   onMounted(() => {
+    window.addEventListener('pageshow', onPageReturn)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('online', onReconnect)
     window.addEventListener('pointerdown', onPageSizeMenuPointerDown)
     window.addEventListener('resize', onGridViewportResize)
     uploadPanelSetup()
@@ -1554,12 +1696,17 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   })
 
   onUnmounted(() => {
+    disposed = true
+    stopPendingChanges()
+    unsubscribeChanges()
+    window.removeEventListener('pageshow', onPageReturn)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('online', onReconnect)
     window.removeEventListener('pointerdown', onPageSizeMenuPointerDown)
     window.removeEventListener('resize', onGridViewportResize)
     uploadPanelTeardown()
     clearClearIsNewTimer()
     loadPageGeneration++
-    globalPoolGen++
     if (orderPersistTimer) {
       clearTimeout(orderPersistTimer)
       orderPersistTimer = null

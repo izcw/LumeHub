@@ -7,7 +7,4 @@ export { default as GalleryMasonryLayout } from './GalleryMasonryLayout.vue'
 export { default as GalleryGridLayout } from './GalleryGridLayout.vue'
 export { default as GalleryCardSwitchingLayout } from './GalleryCardSwitchingLayout.vue'
 export type { GalleryDisplayItem, GalleryItemStyleFn } from './types'
-export {
-  default as GalleryItemEditDialog,
-  type GalleryItemEditPayload,
-} from './GalleryItemEditDialog.vue'
+export type { GalleryItemEditPayload } from './GalleryItemEditDialog.vue'

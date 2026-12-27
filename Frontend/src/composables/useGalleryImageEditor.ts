@@ -70,6 +70,7 @@ export const DEFAULT_JPEG_QUALITY = 0.92
 
 export const EXPORT_QUALITY_PRESETS: ExportQualityPreset[] = [
   { id: 'original', label: '高质量', percent: 100, encoding: 'jpeg', desc: 'JPEG' },
+  { id: 'lossless', label: '无损', percent: 100, encoding: 'png', desc: 'PNG' },
   { id: 'high', label: '高清', percent: 90 },
   { id: 'balanced', label: '均衡', percent: 75 },
   { id: 'web', label: '网页分享', percent: 60 },
@@ -86,7 +87,7 @@ export function exportMimeFromEncoding(encoding: ExportEncoding): 'image/png' | 
 
 export function exportQualitySummary(percent: number, encoding: ExportEncoding): string {
   if (Math.round(percent) >= 100 && encoding === 'png') return '100% · 无损 · PNG'
-  if (Math.round(percent) >= 100 && encoding === 'jpeg') return '100% · 原图 · JPEG'
+  if (Math.round(percent) >= 100 && encoding === 'jpeg') return '100% · 高质量 · JPEG'
   return `${Math.round(percent)}% · JPEG`
 }
 
@@ -433,6 +434,7 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
   }
 
   function resetTransformState() {
+    sourceImg.value = null
     lockCropAspect.value = true
     lastCropWheel = -Infinity
     crop.value = { x: 0, y: 0, w: 1, h: 1 }
@@ -460,19 +462,23 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
     clearEditHistory()
   }
 
-  async function loadSourceImage(src: string) {
+  async function loadSourceImage(src: string, signal?: AbortSignal) {
     cropReady.value = false
-    await new Promise<void>((resolve, reject) => {
-      const img = new Image()
-      img.crossOrigin = 'anonymous'
-      img.onload = () => {
-        sourceImg.value = img
-        resolve()
-      }
-      img.onerror = () => reject(new Error('图片加载失败'))
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.decoding = 'async'
+    const stop = () => img.removeAttribute('src')
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
       img.src = src
-    })
-    cropReady.value = true
+      await img.decode()
+      signal?.throwIfAborted()
+      sourceImg.value = img
+      cropReady.value = true
+    } finally {
+      signal?.removeEventListener('abort', stop)
+    }
   }
 
   function clampCrop(next: CropRect): CropRect {
@@ -503,7 +509,9 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
     }
     enforceMinZoom()
     clampPanToCoverCrop()
-    const previewMax = 8192
+    // Match the actual display density. Output rendering still reads the full source.
+    const density = Math.max(1, window.devicePixelRatio || 1)
+    const previewMax = Math.min(4096, Math.ceil(Math.max(fitW, fitH) * density * Math.max(1.5, zoom.value * canvasZoomPercent.value / 100)))
     let bufW = pixels.w
     let bufH = pixels.h
     if (bufW > previewMax || bufH > previewMax) {
@@ -511,8 +519,8 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
       bufW = Math.max(1, Math.round(bufW * scale))
       bufH = Math.max(1, Math.round(bufH * scale))
     }
-    canvas.width = bufW
-    canvas.height = bufH
+    if (canvas.width !== bufW) canvas.width = bufW
+    if (canvas.height !== bufH) canvas.height = bufH
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, canvas.width, canvas.height)
@@ -527,7 +535,18 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
       flipH.value,
       flipV.value,
     )
-    drawWatermark(ctx, bufW, bufH)
+    const rect = crop.value
+    const output = cropPixels.value
+    if (output && watermarkText.value.trim()) {
+      ctx.save()
+      ctx.translate(rect.x * bufW, rect.y * bufH)
+      ctx.scale(rect.w * bufW / output.w, rect.h * bufH / output.h)
+      ctx.beginPath()
+      ctx.rect(0, 0, output.w, output.h)
+      ctx.clip()
+      drawWatermark(ctx, output.w, output.h)
+      ctx.restore()
+    }
   }
 
   function stagePointFromClient(stage: HTMLElement, clientX: number, clientY: number) {
@@ -903,22 +922,22 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
 
   async function renderEditedBlob(): Promise<Blob | null> {
     const canvas = document.createElement('canvas')
-    if (!paintOutput(canvas)) return null
-    const percent = exportQualityPercent.value
-    if (usePngLosslessExport(exportEncoding.value)) {
-      return new Promise<Blob | null>((resolve) => {
-        canvas.toBlob((b) => resolve(b), 'image/png')
+    try {
+      if (!paintOutput(canvas)) return null
+      const lossless = usePngLosslessExport(exportEncoding.value)
+      const quality = lossless ? undefined : jpegQualityFromPercent(exportQualityPercent.value)
+      return await new Promise<Blob | null>(resolve => {
+        canvas.toBlob(resolve, exportMimeFromEncoding(exportEncoding.value), quality)
       })
+    } finally {
+      // Release the native backing store promptly on memory-constrained browsers.
+      canvas.width = canvas.height = 0
     }
-    const jpegQ = jpegQualityFromPercent(percent)
-    return new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', jpegQ)
-    })
   }
 
-  async function buildEditedFile(filenameHint: string): Promise<File | null> {
+  async function buildEditedFile(filenameHint: string, encoded?: Blob): Promise<File | null> {
     const encoding = exportEncoding.value
-    const blob = await renderEditedBlob()
+    const blob = encoded ?? await renderEditedBlob()
     if (!blob) return null
     const name = resolveEditedExportFilename(filenameHint, encoding)
     const mime = exportMimeFromEncoding(encoding)
@@ -1360,6 +1379,7 @@ export function useGalleryImageEditor(editingCrop: Readonly<Ref<boolean>>) {
     baseDisplay,
     sourcePixels,
     cropPixels,
+    presetFrame,
     lockCropAspect,
     canvasZoomPercent,
     setCanvasZoom,

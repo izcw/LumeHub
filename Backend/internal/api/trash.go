@@ -1,10 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"lumehub/internal/store"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 )
 
 func (h *Handler) handleTrashList(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	switch r.Method {
 	case http.MethodGet:
 		h.handleTrashListGet(w, r)
@@ -33,24 +38,24 @@ func (h *Handler) handleTrashListGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]model.TrashItemDTO, 0, len(entries))
-	viewGrants := make(map[string]string)
 	for _, entry := range entries {
 		maj, sub, ok := h.store.LookupFolderInCategories(entry.FolderKey)
 		if !ok {
 			maj = model.Category{Name: entry.MajorName}
 			sub = model.Subcategory{Name: entry.SubName, FolderKey: entry.FolderKey}
 		}
-		viewKey := ""
-		if model.FolderRequiresEncryptedPassword(maj, sub) {
-			if g, ok := viewGrants[entry.FolderKey]; ok {
-				viewKey = g
-			} else {
-				grant, _ := h.auth.CreateViewGrant(entry.FolderKey)
-				viewGrants[entry.FolderKey] = grant
-				viewKey = grant
+		dto := h.itemToDTO(entry.FolderKey, maj, sub, entry.Item, "")
+		// Recovery previews have an authenticated, non-cacheable URL. Never
+		// give the public resource handler access to a discarded file.
+		base := "/api/trash/" + url.PathEscape(entry.FolderKey) + "/items/" + url.PathEscape(entry.Item.ID) + "/media/"
+		for slot, ptr := range map[string]*string{
+			"display": &dto.URL, "original": &dto.OriginalURL, "edited": &dto.EditedURL, "raw": &dto.RawURL, "live": &dto.LiveVideoURL, "thumb": &dto.ThumbnailURL,
+		} {
+			if *ptr != "" {
+				*ptr = base + slot + filepath.Ext(strings.SplitN(*ptr, "?", 2)[0])
 			}
 		}
-		dto := h.itemToDTO(entry.FolderKey, maj, sub, entry.Item, viewKey)
+		dto.ShortURL = ""
 		out = append(out, model.TrashItemDTO{
 			ItemDTO:         dto,
 			FolderKey:       entry.FolderKey,
@@ -97,6 +102,7 @@ func trashExpiresAtRFC3339(deletedAt string) string {
 //   - POST   /api/trash/{folderKey}/items/{itemId}/restore
 //   - POST   /api/trash/{folderKey}/restore
 func (h *Handler) handleTrashPath(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if _, ok := h.requirePermission(w, r, "manage_accounts"); !ok {
 		return
 	}
@@ -111,6 +117,10 @@ func (h *Handler) handleTrashPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(rest, "/")
+	if len(parts) == 5 && parts[1] == "items" && parts[3] == "media" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		h.serveTrashMedia(w, r, parts[0], parts[2], parts[4])
+		return
+	}
 	if len(parts) == 1 {
 		if r.Method == http.MethodDelete {
 			h.handleTrashClearFolder(w, r, parts[0])
@@ -225,4 +235,45 @@ func (h *Handler) handleTrashClearFolder(w http.ResponseWriter, r *http.Request,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]int{"deleted": n})
+}
+
+func (h *Handler) serveTrashMedia(w http.ResponseWriter, r *http.Request, folder, id, name string) {
+	item, ok := h.store.TrashedItem(folder, id)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var rel string
+	switch strings.TrimSuffix(name, filepath.Ext(name)) {
+	case "display":
+		rel = itemDisplayResourceRel(item)
+	case "original":
+		rel = item.Filename
+	case "edited":
+		rel = item.EditedFilename
+	case "raw", "live":
+		rel = item.RawFilename
+	case "thumb":
+		rel = h.store.ItemThumbnailRel(folder, item)
+		if strings.HasPrefix(rel, store.PreviewPrefix) {
+			data, err := h.store.PreviewForItem(r.Context(), folder, item)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			http.ServeContent(w, r, "preview.jpg", time.Time{}, bytes.NewReader(data))
+			return
+		}
+	}
+	if rel == "" {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.OpenInRoot(filepath.Join(h.store.DataDir(), "resource", folder), filepath.FromSlash(rel))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	http.ServeContent(w, r, filepath.Base(rel), time.Time{}, f)
 }

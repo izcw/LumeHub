@@ -59,15 +59,17 @@
               @load="onVideoPosterLoad"
               @error="onVideoPosterError"
             />
+            <div v-else class="file-type-panel" :style="{ backgroundColor: fileTheme.bg }">
+              <img class="file-type-icon-img" :src="iconVideo" alt="" draggable="false" />
+            </div>
             <video
               ref="cardVideoRef"
               class="card-video"
-              :class="{ 'is-playing': cardVideoPlaying, 'is-standalone': !videoPosterSrc }"
-              :src="videoPlaySrc"
+              :class="{ 'is-playing': cardVideoPlaying }"
               muted
               playsinline
               loop
-              :preload="videoPreload"
+              preload="none"
               @loadedmetadata="onCardVideoReady"
               @loadeddata="onCardVideoReady"
               @error="onCardVideoError"
@@ -76,7 +78,9 @@
           <template v-else>
             <img
               ref="imgRef"
+              :key="renderSrc"
               :src="renderSrc || undefined"
+              alt=""
               class="image"
               :class="{ 'is-live-hidden': liveVideoPlaying }"
               decoding="async"
@@ -89,11 +93,10 @@
               ref="liveVideoRef"
               class="live-video"
               :class="{ 'is-playing': liveVideoPlaying }"
-              :src="liveVideoUrlResolved"
               muted
               playsinline
               loop
-              :preload="videoPreload"
+              preload="none"
             />
             <!-- Apple 风格磨砂材质：vibrancy + 细腻颗粒 + 发丝高光边 -->
             <div v-if="!liteMode && !mediaLoadFailed" class="glass-overlay" aria-hidden="true">
@@ -101,7 +104,8 @@
               <span class="glass-overlay__sheen"></span>
             </div>
             <div v-if="mediaLoadFailed" class="media-load-failed" role="status">
-              缩略图不可用
+              <span>缩略图不可用</span>
+              <button v-if="src" type="button" @pointerdown.stop @click.stop="retryThumbnail">重试</button>
             </div>
           </template>
         </div>
@@ -155,13 +159,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick, onMounted, onUnmounted, computed } from 'vue'
+import { ref, watch, nextTick, onMounted, onBeforeUnmount, computed } from 'vue'
 import {
   galleryExtFromUrl,
   galleryMediaKindFromUrl,
   type GalleryMediaKind,
 } from '@/utils/galleryMedia'
 import { formatFileSize } from '@/utils/formatFileSize'
+import { retryThumbnailUrl } from '@/utils/thumbnail'
 
 import iconCompress from '@/assets/icon/Compress.svg?url'
 import iconVideo from '@/assets/icon/video.svg?url'
@@ -189,7 +194,8 @@ const emit = defineEmits<{
 
 const props = defineProps<{
   src: string
-  /** 查看器用原图 URL：列表仅显示 src（多为缩略图），成功后后台预取此地址以便点开大图更快 */
+    itemId?: string
+  /** 查看器用原图 URL。列表只加载缩略图。 */
   viewerFullSrc?: string
   date?: string
   lite?: boolean
@@ -297,46 +303,36 @@ const videoPosterSrc = computed(() => {
   return ''
 })
 
-async function playLiveVideoPreview() {
-  if (!isLivePhotoActive.value) return
-  const video = liveVideoRef.value
-  if (!video) return
-  liveVideoPlaying.value = true
-  video.currentTime = 0
-  try {
-    await video.play()
-  } catch {
-    liveVideoPlaying.value = false
+// Don't assign a video URL until a deliberate hover. Even preload="none"
+// allows some browsers to issue metadata requests when masonry moves cards.
+let previewTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleVideoPreview() {
+  if ((!isVideoKind.value && !isLivePhotoActive.value) || !window.matchMedia('(hover: hover)').matches) return
+  clearTimeout(previewTimer)
+  previewTimer = setTimeout(async () => {
+    const standalone = isVideoKind.value
+    const video = standalone ? cardVideoRef.value : liveVideoRef.value
+    const src = standalone ? videoPlaySrc.value : liveVideoUrlResolved.value
+    if (!video || !src || !cardHovered.value) return
+    video.src = src
+    try {
+      await video.play()
+      if (!cardHovered.value || video.paused) return
+      if (standalone) cardVideoPlaying.value = true
+      else liveVideoPlaying.value = true
+    } catch { /* A paused or unsupported video keeps its poster. */ }
+  }, 180)
+}
+
+function stopVideoPreview() {
+  clearTimeout(previewTimer)
+  cardVideoPlaying.value = liveVideoPlaying.value = false
+  for (const video of [cardVideoRef.value, liveVideoRef.value]) {
+    if (!video?.hasAttribute('src')) continue
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
   }
-}
-
-function stopLiveVideoPreview() {
-  liveVideoPlaying.value = false
-  const video = liveVideoRef.value
-  if (!video) return
-  video.pause()
-  video.currentTime = 0
-}
-
-async function playCardVideoPreview() {
-  if (!isVideoKind.value) return
-  const video = cardVideoRef.value
-  if (!video) return
-  cardVideoPlaying.value = true
-  video.currentTime = 0
-  try {
-    await video.play()
-  } catch {
-    cardVideoPlaying.value = false
-  }
-}
-
-function stopCardVideoPreview() {
-  cardVideoPlaying.value = false
-  const video = cardVideoRef.value
-  if (!video) return
-  video.pause()
-  video.currentTime = 0
 }
 
 const imgRef = ref<HTMLImageElement | null>(null)
@@ -370,7 +366,6 @@ function syncVideoAspectFromElement(el?: HTMLVideoElement | null) {
 const imageReady = ref(false)
 const mediaLoadFailed = ref(false)
 const liteMode = computed(() => props.lite === true)
-const videoPreload = computed(() => (liteMode.value ? 'none' : 'metadata'))
 
 /** 解码成功后短暂停留再开始淡出，避免缓存命中时「看不出毛玻璃」 */
 const MIN_HOLD_BEFORE_GLASS_FADE_MS = 160
@@ -467,12 +462,36 @@ function onImgLoad() {
   void finalizeImageReady(true)
 }
 
-function onImgError() {
-  if (suppressImageErrors) return
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearRetry() {
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+}
+
+function retryThumbnail() {
+  clearRetry()
+  const url = retryThumbnailUrl(props.src, props.itemId)
+  if (!url) return
+  mediaReady.value = false
+  mediaLoadFailed.value = false
+  imageReady.value = false
+  decodeSeq++
+  renderSrc.value = url
+}
+
+function onImgError(event: Event) {
+  if (suppressImageErrors || event.target !== imgRef.value) return
+  if (renderSrc.value === props.src && retryThumbnailUrl(props.src, props.itemId)) {
+    clearRetry()
+    retryTimer = setTimeout(retryThumbnail, 450)
+    return
+  }
   void finalizeImageReady(false)
 }
 
 function resetForNewSrc() {
+  clearRetry()
   suppressImageErrors = true
   renderSrc.value = ''
   imageReady.value = false
@@ -582,7 +601,8 @@ function applyVideoKindLayout() {
   suppressImageErrors = false
   resetVideoCardState()
   renderSrc.value = ''
-  scheduleVideoReadyFallback()
+  if (videoPosterSrc.value) scheduleVideoReadyFallback()
+  else markVideoCardReady()
   nextTick(() => {
     const el = cardVideoRef.value
     if (el && el.readyState >= 1) {
@@ -597,6 +617,7 @@ function applyVideoKindLayout() {
 }
 
 function setupMediaForCurrentSrc() {
+  stopVideoPreview()
   const s = props.src?.trim() ?? ''
   const full = props.viewerFullSrc?.trim() ?? ''
   if (!s && !full) {
@@ -642,7 +663,9 @@ onMounted(() => {
   })
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  stopVideoPreview()
+  clearRetry()
   clearRevealTimer()
   clearVideoReadyFallback()
   disconnectCardRadiusObserver()
@@ -687,15 +710,13 @@ const deleteConfirmOpen = ref(false)
 
 function onCardMouseEnter() {
   cardHovered.value = true
-  if (isVideoKind.value) void playCardVideoPreview()
-  else void playLiveVideoPreview()
+  scheduleVideoPreview()
   onEnter()
 }
 
 function onCardMouseLeave() {
   cardHovered.value = false
-  stopCardVideoPreview()
-  stopLiveVideoPreview()
+  stopVideoPreview()
   onLeave()
 }
 
@@ -1149,6 +1170,18 @@ $glass-reveal-duration: 3s;
 }
 
 .media-load-failed {
+  flex-direction: column;
+  gap: 8px;
+
+  button {
+    padding: 7px 16px;
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    color: #333;
+    font: inherit;
+    cursor: pointer;
+  }
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -1297,14 +1330,6 @@ $glass-reveal-duration: 3s;
   opacity: 0;
   transition: opacity 0.2s ease;
   pointer-events: none;
-
-  &.is-playing {
-    opacity: 1;
-  }
-}
-
-.card-video.is-standalone {
-  opacity: 1;
 
   &.is-playing {
     opacity: 1;

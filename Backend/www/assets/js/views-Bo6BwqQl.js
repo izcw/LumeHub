@@ -1,1 +1,0 @@
-import{J as e,M as t,g as n,r,w as i}from"./pinia-BVK9FSZT.js";import{M as a}from"./index-k5eao5RC.js";import{t as o}from"./GalleryView-pSzgVfhU.js";var s=i({__name:`index`,setup(i){let{homeFolderKey:s}=r(a());return(r,i)=>(t(),n(o,{"folder-key":e(s)},null,8,[`folder-key`]))}});export{s as default};

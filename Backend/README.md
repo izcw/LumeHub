@@ -28,6 +28,13 @@ go run ./cmd/lumehub
 日常开发可在 `Frontend` 另开 `pnpm dev`（Vite 代理 `/api`、`/resource`），无需每次构建 `www/`。  
 若要接近生产环境联调：先在 `Frontend` 执行 `pnpm build`，再启动后端。
 
+### 资源编辑与缩略图
+
+- 本地联调需要新版前端和后端一起运行。编辑默认保存为编辑版，再次打开会读取当前版本。仅在「文件」中选择覆盖原件并确认后才会替换原文件。
+- 图片、文本、PDF、Office 文字和 ZIP 编辑不依赖 FFmpeg。音视频剪辑使用后端进程 `PATH` 中的 `ffmpeg`，视频导出使用 libx264 和 AAC。若服务器未安装相应工具，仍可编辑基本信息、替换文件，并在浏览器可播放时截取视频封面。
+- 缩略图生成不按源图片的文件体积或像素总数跳过。图片生成与旧图补图共用解码队列。合并分片时只统计一次原件，保留项目原有的总存储配额。
+- 缺图时通过受画廊权限保护的 `/resource/…/thumb/preview/{id}.jpg` 按需生成预览，并在进程内缓存。反向代理需将此路径交给 Go 服务。列表不会为补图请求原图，也不需要批量重写历史图库。
+
 ## 生产构建
 
 发版前先在 `Frontend` 构建前端（产物写入 `Backend/www/`）：
@@ -64,6 +71,8 @@ cd ..\Backend
 
 ## 上传到服务器
 
+**已有站点升级**时仅替换后端程序和匹配的 `www/` 构建产物。请保留服务器的整个 `data/` 目录，特别是 `data/resource/` 和续传记录。下文的数据目录初始化仅用于新站点。
+
 服务在服务器上以 **一个目录** 为根（示例 `/www/wwwroot/lumehub/`），进程的工作目录即该路径。  
 以下路径均相对于 `Backend/`，上传后保持相同层级：
 
@@ -97,7 +106,7 @@ cd ..\Backend
 ### 首次部署
 
 1. 在服务器创建目录，例如 `/www/wwwroot/lumehub/`
-2. 上传 **`lumehub`**、**`www/`** 整个目录、**`data/`** 整个目录（含已有资源时一并上传 `data/resource/`）
+2. 上传 **`lumehub`** 和 **`www/`**。仅在首次安装且服务器无数据时初始化 **`data/`**。
 3. 执行 `chmod +x lumehub`；按需 `chown`（见 [宝塔部署 · 权限](../README.md#2-权限)）
 4. 按[多鱼账号接入说明](../README.md#接入多鱼账号)配置服务端环境变量，配置 Supervisor 并启动
 
@@ -173,6 +182,8 @@ data/
   accounts.json        # 可选，仅兼容旧站点头像配置；新安装使用内置头像。请勿提交旧账号记录
   storage.json         # 存储配额与用量
   trash.json           # 回收站
+  upload_sessions/     # 临时分片和续传元数据，不对外提供静态访问
+  upload_receipts/     # 确认上传结果，供响应丢失后重试
   resource/
     {folderKey}/
       items.json       # 条目索引
@@ -231,9 +242,34 @@ Go 工具：`go run ./cmd/resourceindex` · `go run ./cmd/vidthumb`
 | GET | `/api/category/{folderKey}` | 布局 + 条目列表 |
 | PATCH | `/api/category/{folderKey}/layout` | 更新布局 |
 | POST | `/api/category/{folderKey}/upload` | 上传文件 |
-| POST | `/api/category/{folderKey}/upload/session` | 分片上传 |
+| POST | `/api/category/{folderKey}/upload/session` | 创建或继续分片上传 |
+| GET | `/api/category/{folderKey}/upload/session/{id}` | 查询已确认分片、校验进度或完成记录 |
+| PUT | `/api/category/{folderKey}/upload/session/{id}/chunk/{index}` | 写入分片，索引从 0 开始 |
+| POST | `/api/category/{folderKey}/upload/session/{id}/complete` | 校验并发布 |
+| DELETE | `/api/category/{folderKey}/upload/session/{id}` | 取消未发布的上传并清理分片 |
 | PATCH | `/api/category/{folderKey}/items/{itemId}` | 更新条目 |
 | DELETE | `/api/category/{folderKey}/items/{itemId}` | 删除条目 |
+
+### 分片与缓存约定
+
+新会话绑定账号及画廊。客户端为每次独立选择生成 32 位十六进制标识，直传使用表单字段 `deliveryKey`，分片使用 JSON 字段 `key`。同一选择重试时复用标识。已提交的任务可通过原会话取回结果，移入回收站的文件不会被重试重新发布。
+
+1. 创建会话时传入 `filename` 和总字节数 `size`。实况照片同时传 `motion` 和 `motionSize`，先发送静图再发送视频。按服务器返回的 `chunkSize` 切片。默认 4 MiB，达到 256 MiB 时为 8 MiB，达到 2 GiB 时为 16 MiB。
+2. 用 GET 获取 `received` 和 `hashes`。分片请求体为二进制，`X-Chunk-SHA256` 使用该片的十六进制 SHA-256。不同序号可以并行写入。校验未通过的片不计入完成进度。
+3. 单文件分片按偏移写入一个未公开的临时文件。完成时逐片复核文件内容和顺序，再把已验证的文件移入画廊。实况照片和旧会话沿用流式合并，预留分片和合并文件所需的磁盘空间。
+4. 完成期间状态中 `finalizing` 为真，`verifiedBytes` 表示已复核字节数。完成后可通过 `completed` 取回当前资源。传输中断时保留服务端已确认的片，损坏的片可以单独补传。新建上传时按小时检查并清理闲置超过 36 小时的记录。
+
+当状态返回 `canVerifyParts: true` 时，客户端可在完成请求中传入 `partsSha256`。按分片序号拼接每一片的 64 位小写十六进制 SHA-256 字符串，对这段无分隔符的 ASCII 文本计算 SHA-256。服务端会核对落盘内容、各片长度和整组摘要，成功时仅返回资源信息。未启用此选项的客户端仍能获得整文件 `sha256`。两种校验方式不能同时指定。
+
+文件传输沿用图库的总存储配额。部署时让反向代理接受 16 MiB 分片以及编辑和直传所需的请求体，允许 PUT 和 DELETE。将 `/api/` 与 `/resource/` 转发给 Go 服务，确保短链接、缩略图、访问权限和回收站状态统一校验。资源响应使用 ETag 重新验证，带内容哈希的前端静态文件可使用长期缓存。
+
+#### 分片替换已有资源
+
+将上面分片接口的前缀换成 `/api/category/{folderKey}/items/{itemId}/upload/session`，状态、分片、完成与取消的路径后缀和方法相同。所有请求都需要编辑权限、原账号和目标画廊访问凭证。普通上传和替换的会话不可混用。
+
+- 创建和完成请求都传入资源当前的 `expectedUpdatedAt` 和 `saveMode`。取值 `edit` 表示保留原件，`replace` 表示确认覆盖原件。保存编辑版可选择与原件或当前版本同格式的文件，覆盖时需与原件同格式。每次替换只接收一个文件。
+- 完成请求还要传入 `fields` 对象，可包含 `title`、`tags` 和 `linkName`，省略的字段保持原值。短链接冲突时可修改后再次完成。成功后保留原资源 ID 和排序，额度按替换前后的净增量计算，包含生成的缩略图。
+- 查询续传进度和提交时会检查版本。资源变更返回 412，已移走的资源不能恢复旧任务。完成响应丢失时，同一会话可以取回同一版本的结果，不会重复发布。
 
 ### 认证与账号
 

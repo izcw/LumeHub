@@ -8,9 +8,9 @@
       type="checkbox"
       @change="onChange"
     />
-    <span class="ui-checkbox__text" :class="{ 'is-disabled': disabled }">
+    <label :for="inputId" class="ui-checkbox__text" :class="{ 'is-disabled': disabled }">
       <slot />
-    </span>
+    </label>
   </div>
 </template>
 
@@ -59,7 +59,7 @@ function onChange(event: Event) {
 
 .ui-checkbox__text {
   display: inline-block;
-  cursor: default;
+  cursor: pointer;
 
   &.is-disabled {
     color: #999;

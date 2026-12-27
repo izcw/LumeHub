@@ -108,15 +108,15 @@ func itemFormatFromRel(rel string) string {
 
 func itemMediaKindFromFormat(format string) string {
 	switch format {
-	case "jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "avif", "ico", "heic":
+	case "jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "avif", "ico", "heic", "heif", "jfif", "tif", "tiff":
 		return "image"
 	case "mp4", "webm", "mov", "mkv", "avi", "m4v", "wmv", "flv":
 		return "video"
-	case "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma":
+	case "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus", "oga":
 		return "audio"
 	case "zip", "rar", "7z", "tar", "gz", "bz2", "xz":
 		return "archive"
-	case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv":
+	case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv", "markdown", "tsv", "json", "xml", "yaml", "yml", "log", "ini", "toml", "srt", "vtt", "css", "js", "ts", "html", "htm", "sql", "py", "go":
 		return "document"
 	default:
 		return "other"
@@ -202,6 +202,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 func (h *Handler) handleCategories(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -254,10 +255,13 @@ func (h *Handler) handleCategoryPath(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reading a gallery and submitting its view password are available to viewers.
 	viewUnlock := len(parts) == 2 && parts[1] == "view-unlock" && r.Method == http.MethodPost
+	var owner string
 	if !viewUnlock {
-		if _, ok := h.requirePermission(w, r, "manage_layout"); !ok {
+		user, ok := h.requirePermission(w, r, "manage_layout")
+		if !ok {
 			return
 		}
+		owner = user.ID
 	}
 	if len(parts) == 2 && parts[1] == "layout" && r.Method == http.MethodPatch {
 		h.patchLayout(w, r, folderKey)
@@ -279,6 +283,10 @@ func (h *Handler) handleCategoryPath(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if len(parts) == 4 && parts[1] == "items" && parts[3] == "editor" && r.Method == http.MethodGet {
+		h.itemEditorInfo(w, r, folderKey, parts[2])
+		return
+	}
 	if len(parts) == 4 && parts[1] == "items" && parts[3] == "companion" && r.Method == http.MethodPost {
 		h.attachItemCompanion(w, r, folderKey, parts[2])
 		return
@@ -291,8 +299,14 @@ func (h *Handler) handleCategoryPath(w http.ResponseWriter, r *http.Request) {
 		h.uploadItemThumbnail(w, r, folderKey, parts[2])
 		return
 	}
+	if len(parts) >= 5 && parts[1] == "items" && parts[2] != "" && parts[3] == "upload" && parts[4] == "session" {
+		if h.editorAccess(w, r, folderKey) {
+			h.handleCategoryUploadSession(w, r, folderKey, owner, parts[2], parts[5:])
+		}
+		return
+	}
 	if len(parts) >= 3 && parts[1] == "upload" && parts[2] == "session" {
-		h.handleCategoryUploadSession(w, r, parts)
+		h.handleCategoryUploadSession(w, r, folderKey, owner, "", parts[3:])
 		return
 	}
 	if len(parts) == 2 && parts[1] == "view-unlock" && r.Method == http.MethodPost {
@@ -300,13 +314,14 @@ func (h *Handler) handleCategoryPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 2 && parts[1] == "upload" && r.Method == http.MethodPost {
-		h.uploadCategoryItem(w, r, folderKey)
+		h.uploadCategoryItem(w, r, folderKey, owner)
 		return
 	}
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
 func (h *Handler) getCategory(w http.ResponseWriter, r *http.Request, folderKey string) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	maj, sub, ok := h.store.LookupFolderInCategories(folderKey)
 	if !ok {
 		http.NotFound(w, r)
@@ -325,22 +340,14 @@ func (h *Handler) getCategory(w http.ResponseWriter, r *http.Request, folderKey 
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "forbidden", "requiresPassword": true})
 		return
 	}
-	cat, err := h.store.GetCategoryByFolderKey(folderKey)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
+	cat := sub
 	items, err := h.store.ReadItems(folderKey)
 	if err != nil {
 		h.log.Printf("items %s: %v", folderKey, err)
 		http.Error(w, "failed to read items", http.StatusInternalServerError)
 		return
 	}
-	itemsSorted := slices.Clone(items)
+	itemsSorted := items
 	mode := normalizeItemSortBy(cat.ItemSortBy)
 	ordering.SortItemsByMode(itemsSorted, mode)
 	dtos := make([]model.ItemDTO, 0, len(itemsSorted))
@@ -543,15 +550,14 @@ func (h *Handler) transferCategoryItem(w http.ResponseWriter, r *http.Request, f
 }
 
 func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
-		http.NotFound(w, r)
+	if !h.editorAccess(w, r, folderKey) {
 		return
 	}
 
 	var patch store.PatchCategoryItemInput
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(512 << 20); err != nil {
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
 			http.Error(w, "invalid multipart form", http.StatusBadRequest)
 			return
 		}
@@ -563,7 +569,13 @@ func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, fold
 			patch.SetTitle = true
 			patch.Title = strings.TrimSpace(r.FormValue("title"))
 		}
-		if rawTags := strings.TrimSpace(r.FormValue("tags")); rawTags != "" {
+		if raw := r.PostFormValue("tagsJSON"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &patch.Tags); err != nil {
+				http.Error(w, "invalid tags", http.StatusBadRequest)
+				return
+			}
+			patch.HasTags = true
+		} else if rawTags := strings.TrimSpace(r.FormValue("tags")); rawTags != "" {
 			patch.HasTags = true
 			for _, part := range strings.Split(rawTags, ",") {
 				part = strings.TrimSpace(part)
@@ -575,6 +587,10 @@ func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, fold
 			patch.HasTags = true
 			patch.Tags = nil
 		}
+		if _, ok := r.PostForm["expectedUpdatedAt"]; ok {
+			revision := r.PostFormValue("expectedUpdatedAt")
+			patch.ExpectedUpdatedAt = &revision
+		}
 		saveMode := strings.TrimSpace(strings.ToLower(r.FormValue("saveMode")))
 		patch.ReplaceOriginal = saveMode == "replace"
 		patch.SaveAsEdited = saveMode != "replace"
@@ -583,6 +599,30 @@ func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, fold
 			defer file.Close()
 			patch.File = file
 			patch.Filename = fileHeader.Filename
+		} else if !errors.Is(err, http.ErrMissingFile) {
+			http.Error(w, "invalid file", http.StatusBadRequest)
+			return
+		}
+		if poster, _, err := r.FormFile("poster"); err == nil {
+			defer poster.Close()
+			patch.Poster = poster
+		} else if !errors.Is(err, http.ErrMissingFile) {
+			http.Error(w, "invalid poster", http.StatusBadRequest)
+			return
+		}
+		if r.PostFormValue("action") != "" {
+			item, src, err := h.store.OpenItemForEdit(folderKey, itemID)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			defer src.Close()
+			if err = prepareEdit(r, &patch, src, item); err != nil {
+				if !editorError(w, err) {
+					http.Error(w, "invalid edit", http.StatusBadRequest)
+				}
+				return
+			}
 		}
 	} else {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -597,6 +637,7 @@ func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, fold
 				return
 			}
 		}
+		patch.ExpectedUpdatedAt = req.ExpectedUpdatedAt
 		if req.RevertEdited {
 			patch.RevertEdited = true
 		} else {
@@ -611,27 +652,18 @@ func (h *Handler) patchCategoryItem(w http.ResponseWriter, r *http.Request, fold
 		}
 	}
 
-	if !patch.RevertEdited && !patch.SetLinkName && !patch.SetTitle && !patch.HasTags && patch.File == nil {
+	if !patch.RevertEdited && !patch.SetLinkName && !patch.SetTitle && !patch.HasTags && patch.File == nil && patch.Poster == nil && patch.Render == nil {
 		http.Error(w, "nothing to update", http.StatusBadRequest)
 		return
 	}
 
 	item, err := h.store.PatchCategoryItem(folderKey, itemID, patch)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		if isStorageQuotaErr(err) {
-			storageQuotaHTTPError(w)
+		if itemWriteError(w, r, err) {
 			return
 		}
 		if errors.Is(err, os.ErrInvalid) {
 			http.Error(w, "invalid patch", http.StatusBadRequest)
-			return
-		}
-		if errors.Is(err, os.ErrExist) {
-			http.Error(w, "link name already exists", http.StatusConflict)
 			return
 		}
 		h.log.Printf("patch item %s/%s: %v", folderKey, itemID, err)
@@ -750,12 +782,13 @@ func (h *Handler) itemDTOForUploadedAsset(folderKey string, item model.Item) mod
 	return h.itemToDTO(folderKey, maj, sub, item, "")
 }
 
-func (h *Handler) uploadCategoryItem(w http.ResponseWriter, r *http.Request, folderKey string) {
+func (h *Handler) uploadCategoryItem(w http.ResponseWriter, r *http.Request, folderKey, owner string) {
+	w.Header().Set("Cache-Control", "no-store")
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if err := r.ParseMultipartForm(512 << 20); err != nil {
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		http.Error(w, "invalid multipart form", http.StatusBadRequest)
 		return
 	}
@@ -772,14 +805,9 @@ func (h *Handler) uploadCategoryItem(w http.ResponseWriter, r *http.Request, fol
 		rawHeaderFilename = rh.Filename
 		defer rawFile.Close()
 	}
-	item, err := h.store.SaveUploadedFileWithRaw(folderKey, fileHeader.Filename, file, rawHeaderFilename, rawFile)
+	item, err := h.store.SaveDirectUpload(folderKey, fileHeader.Filename, file, rawHeaderFilename, rawFile, store.UploadIdentity{Owner: owner, Key: r.FormValue("deliveryKey")})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		if isStorageQuotaErr(err) {
-			storageQuotaHTTPError(w)
+		if uploadStateError(w, r, err) {
 			return
 		}
 		h.log.Printf("upload item %s: %v", folderKey, err)
@@ -800,18 +828,23 @@ func (h *Handler) uploadItemThumbnail(w http.ResponseWriter, r *http.Request, fo
 		http.Error(w, "invalid multipart form", http.StatusBadRequest)
 		return
 	}
-	poster, header, err := r.FormFile("poster")
+	poster, _, err := r.FormFile("poster")
 	if err != nil {
 		http.Error(w, "poster is required", http.StatusBadRequest)
 		return
 	}
 	defer poster.Close()
-	size := int64(0)
-	if header != nil {
-		size = header.Size
+	patch := store.PatchCategoryItemInput{Poster: poster}
+	// A slow browser-generated poster must not replace a newer edit's cover.
+	if _, ok := r.PostForm["expectedUpdatedAt"]; ok {
+		revision := r.PostFormValue("expectedUpdatedAt")
+		patch.ExpectedUpdatedAt = &revision
 	}
-	item, err := h.store.SetItemThumbnailFromReader(folderKey, itemID, poster, size)
+	item, err := h.store.PatchCategoryItem(folderKey, itemID, patch)
 	if err != nil {
+		if editorError(w, err) {
+			return
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
 			return
@@ -821,7 +854,7 @@ func (h *Handler) uploadItemThumbnail(w http.ResponseWriter, r *http.Request, fo
 			return
 		}
 		if errors.Is(err, os.ErrInvalid) {
-			http.Error(w, "invalid poster or not a video item", http.StatusBadRequest)
+			http.Error(w, "invalid thumbnail or unsupported item", http.StatusBadRequest)
 			return
 		}
 		h.log.Printf("upload thumbnail %s/%s: %v", folderKey, itemID, err)
@@ -838,7 +871,7 @@ func (h *Handler) attachItemCompanion(w http.ResponseWriter, r *http.Request, fo
 		http.NotFound(w, r)
 		return
 	}
-	if err := r.ParseMultipartForm(512 << 20); err != nil {
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		http.Error(w, "invalid multipart form", http.StatusBadRequest)
 		return
 	}
@@ -871,41 +904,112 @@ func (h *Handler) attachItemCompanion(w http.ResponseWriter, r *http.Request, fo
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-func (h *Handler) handleCategoryUploadSession(w http.ResponseWriter, r *http.Request, parts []string) {
-	folderKey := parts[0]
+func itemWriteError(w http.ResponseWriter, r *http.Request, err error) bool {
+	if editorError(w, err) {
+		return true
+	}
 	switch {
-	case len(parts) == 3 && r.Method == http.MethodPost:
-		h.uploadSessionCreate(w, r, folderKey)
-	case len(parts) == 4 && r.Method == http.MethodGet:
-		h.uploadSessionStatus(w, r, folderKey, parts[3])
-	case len(parts) == 4 && r.Method == http.MethodDelete:
-		h.uploadSessionDelete(w, r, folderKey, parts[3])
-	case len(parts) == 5 && parts[4] == "complete" && r.Method == http.MethodPost:
-		h.uploadSessionComplete(w, r, folderKey, parts[3])
-	case len(parts) == 6 && parts[4] == "chunk" && r.Method == http.MethodPut:
-		idx, err := strconv.Atoi(parts[5])
+	case errors.Is(err, os.ErrNotExist):
+		http.NotFound(w, r)
+	case isStorageQuotaErr(err):
+		storageQuotaHTTPError(w)
+	case errors.Is(err, os.ErrExist):
+		http.Error(w, "link name already exists", http.StatusConflict)
+	default:
+		return false
+	}
+	return true
+}
+
+func uploadStateError(w http.ResponseWriter, r *http.Request, err error) bool {
+	if itemWriteError(w, r, err) {
+		return true
+	}
+	switch {
+	case errors.Is(err, store.ErrUploadRetired):
+		http.Error(w, "upload no longer available", http.StatusGone)
+	case errors.Is(err, store.ErrUploadFinalizing):
+		http.Error(w, "upload in progress", http.StatusConflict)
+	case errors.Is(err, os.ErrInvalid):
+		http.Error(w, "invalid upload", http.StatusBadRequest)
+	default:
+		return false
+	}
+	return true
+}
+
+func (h *Handler) handleCategoryUploadSession(w http.ResponseWriter, r *http.Request, folderKey, owner, itemID string, parts []string) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if len(parts) > 0 {
+		item, sum, err := h.store.UploadStateFor(parts[0], folderKey, owner, itemID)
+		if err != nil {
+			if !uploadStateError(w, r, err) {
+				http.Error(w, "failed to load upload status", http.StatusInternalServerError)
+			}
+			return
+		}
+		if item.ID != "" {
+			dto := h.itemDTOForUploadedAsset(folderKey, item)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			switch {
+			case len(parts) == 1 && r.Method == http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]any{"completed": dto})
+			case len(parts) == 2 && parts[1] == "complete" && r.Method == http.MethodPost:
+				_ = json.NewEncoder(w).Encode(struct {
+					model.ItemDTO
+					Sha256 string `json:"sha256,omitempty"`
+				}{dto, sum})
+			default:
+				http.Error(w, "upload already completed", http.StatusConflict)
+			}
+			return
+		}
+	}
+	switch {
+	case len(parts) == 0 && r.Method == http.MethodPost:
+		h.uploadSessionCreate(w, r, folderKey, owner, itemID)
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		h.uploadSessionStatus(w, r, folderKey, parts[0])
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		h.uploadSessionDelete(w, r, folderKey, parts[0])
+	case len(parts) == 2 && parts[1] == "complete" && r.Method == http.MethodPost:
+		h.uploadSessionComplete(w, r, folderKey, parts[0], itemID)
+	case len(parts) == 3 && parts[1] == "chunk" && r.Method == http.MethodPut:
+		idx, err := strconv.Atoi(parts[2])
 		if err != nil || idx < 0 {
 			http.Error(w, "bad chunk index", http.StatusBadRequest)
 			return
 		}
-		h.uploadSessionChunkPut(w, r, folderKey, parts[3], idx)
+		h.uploadSessionChunkPut(w, r, folderKey, parts[0], idx)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
-type uploadSessionCreateBody struct {
-	Filename string `json:"filename"`
-	Size     int64  `json:"size"`
-	Sha256   string `json:"sha256"`
+type uploadDestination struct {
+	ExpectedUpdatedAt *string `json:"expectedUpdatedAt"`
+	SaveMode          string  `json:"saveMode"`
 }
 
-func (h *Handler) uploadSessionCreate(w http.ResponseWriter, r *http.Request, folderKey string) {
+func (d uploadDestination) target(itemID string) (store.UploadTarget, bool) {
+	if itemID == "" {
+		return store.UploadTarget{}, d.ExpectedUpdatedAt == nil && d.SaveMode == ""
+	}
+	if d.ExpectedUpdatedAt == nil || (d.SaveMode != "replace" && d.SaveMode != "edit") {
+		return store.UploadTarget{}, false
+	}
+	return store.UploadTarget{ItemID: itemID, ExpectedUpdatedAt: *d.ExpectedUpdatedAt, SaveMode: d.SaveMode}, true
+}
+
+func (h *Handler) uploadSessionCreate(w http.ResponseWriter, r *http.Request, folderKey, owner, itemID string) {
 	if _, _, ok := h.store.LookupFolderInCategories(folderKey); !ok {
 		http.NotFound(w, r)
 		return
 	}
-	var body uploadSessionCreateBody
+	var body struct {
+		store.UploadRequest
+		uploadDestination
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
@@ -915,18 +1019,15 @@ func (h *Handler) uploadSessionCreate(w http.ResponseWriter, r *http.Request, fo
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
-	id, chunk, err := h.store.CreateUploadSession(folderKey, fn, body.Size, body.Sha256)
+	target, ok := body.target(itemID)
+	if !ok {
+		http.Error(w, "invalid upload destination", http.StatusBadRequest)
+		return
+	}
+	body.Target = target
+	id, chunk, err := h.store.StartUpload(folderKey, body.UploadRequest, store.UploadIdentity{Owner: owner, Key: body.Key})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
-		}
-		if isStorageQuotaErr(err) {
-			storageQuotaHTTPError(w)
-			return
-		}
-		if errors.Is(err, os.ErrInvalid) {
-			http.Error(w, "invalid size or hash", http.StatusBadRequest)
+		if uploadStateError(w, r, err) {
 			return
 		}
 		h.log.Printf("upload session create %s: %v", folderKey, err)
@@ -943,8 +1044,7 @@ func (h *Handler) uploadSessionCreate(w http.ResponseWriter, r *http.Request, fo
 func (h *Handler) uploadSessionStatus(w http.ResponseWriter, r *http.Request, folderKey, sessionID string) {
 	st, err := h.store.UploadSessionGetStatus(sessionID, folderKey)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
+		if uploadStateError(w, r, err) {
 			return
 		}
 		h.log.Printf("upload session status %s: %v", sessionID, err)
@@ -957,6 +1057,10 @@ func (h *Handler) uploadSessionStatus(w http.ResponseWriter, r *http.Request, fo
 
 func (h *Handler) uploadSessionDelete(w http.ResponseWriter, r *http.Request, folderKey, sessionID string) {
 	if err := h.store.DeleteUploadSession(sessionID, folderKey); err != nil {
+		if errors.Is(err, store.ErrUploadFinalizing) {
+			http.Error(w, "upload finalizing", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
 			return
@@ -971,7 +1075,15 @@ func (h *Handler) uploadSessionDelete(w http.ResponseWriter, r *http.Request, fo
 func (h *Handler) uploadSessionChunkPut(w http.ResponseWriter, r *http.Request, folderKey, sessionID string, index int) {
 	const maxChunk = (16 << 20) + (64 << 10)
 	body := http.MaxBytesReader(w, r.Body, maxChunk)
-	if err := h.store.WriteUploadChunk(sessionID, folderKey, index, body); err != nil {
+	if err := h.store.WriteCheckedChunk(sessionID, folderKey, index, body, r.Header.Get("X-Chunk-SHA256")); err != nil {
+		if errors.Is(err, store.ErrUploadHashMismatch) {
+			http.Error(w, "chunk checksum mismatch", http.StatusUnprocessableEntity)
+			return
+		}
+		if errors.Is(err, store.ErrUploadFinalizing) {
+			http.Error(w, "upload finalizing", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
 			return
@@ -988,22 +1100,28 @@ func (h *Handler) uploadSessionChunkPut(w http.ResponseWriter, r *http.Request, 
 }
 
 type uploadSessionCompleteBody struct {
-	Sha256 string `json:"sha256"`
+	uploadDestination
+	Fields      *store.UploadEditFields `json:"fields,omitempty"`
+	PartsSHA256 string                  `json:"partsSha256"`
+	Sha256      string                  `json:"sha256,omitempty"`
 }
 
-func (h *Handler) uploadSessionComplete(w http.ResponseWriter, r *http.Request, folderKey, sessionID string) {
+func (h *Handler) uploadSessionComplete(w http.ResponseWriter, r *http.Request, folderKey, sessionID, itemID string) {
 	var opt uploadSessionCompleteBody
-	if r.ContentLength > 0 {
-		_ = json.NewDecoder(r.Body).Decode(&opt)
-	}
-	item, sum, err := h.store.CompleteUploadSession(sessionID, folderKey, strings.TrimSpace(opt.Sha256))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&opt); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid checksum request", http.StatusBadRequest)
 			return
 		}
-		if isStorageQuotaErr(err) {
-			storageQuotaHTTPError(w)
+	}
+	target, ok := opt.target(itemID)
+	if !ok || (itemID == "") != (opt.Fields == nil) {
+		http.Error(w, "invalid upload destination", http.StatusBadRequest)
+		return
+	}
+	item, sum, err := h.store.FinishUpload(sessionID, folderKey, strings.TrimSpace(opt.Sha256), opt.PartsSHA256, target, opt.Fields)
+	if err != nil {
+		if uploadStateError(w, r, err) {
 			return
 		}
 		if errors.Is(err, store.ErrUploadBadChunk) || errors.Is(err, store.ErrUploadHashMismatch) {
@@ -1018,7 +1136,7 @@ func (h *Handler) uploadSessionComplete(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(struct {
 		model.ItemDTO
-		Sha256 string `json:"sha256"`
+		Sha256 string `json:"sha256,omitempty"`
 	}{ItemDTO: dto, Sha256: sum})
 }
 

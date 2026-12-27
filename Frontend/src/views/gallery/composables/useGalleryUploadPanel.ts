@@ -1,70 +1,44 @@
 import { computed, nextTick, ref, watch } from 'vue'
-import axios from 'axios'
-import { uploadCategoryFile } from '@/api/gallery'
-import { buildLivePhotoUploadBatches } from '@/utils/livePhoto'
-import type { UploadTask } from '../types'
+import { useUploadQueue } from '@/stores/uploadQueue'
 
-const UPLOAD_PANEL_WIDTH = 220
-const UPLOAD_PANEL_HEIGHT = 140
-const UPLOAD_PANEL_TASK_WIDTH = 280
-const UPLOAD_PANEL_TASK_HEIGHT = 320
 const UPLOAD_PANEL_COLLAPSED_SIZE = 44
-const UPLOAD_PANEL_GAP = 20
-const MAX_UPLOAD_TASK_COUNT = 8
+const UPLOAD_PANEL_GAP = 16
 
 export function useGalleryUploadPanel(options: {
   folderKey: () => string
   enabled: () => boolean
-  onReloadCategory: () => Promise<void>
 }) {
+  const queue = useUploadQueue()
   const uploadPanelCollapsed = ref(true)
   const uploadPanelDragging = ref(false)
-  const uploadPanelFileInputRef = ref<HTMLInputElement | null>(null)
-  const uploadTasks = ref<UploadTask[]>([])
   const uploadPanelEdge = ref({ right: UPLOAD_PANEL_GAP, bottom: UPLOAD_PANEL_GAP })
   const uploadPanelPositionInitialized = ref(false)
   const uploadPanelDragOffset = ref({ x: 0, y: 0 })
   const uploadPanelDragStartPoint = ref({ x: 0, y: 0 })
   const uploadPanelDragMoved = ref(false)
   const siteFileDragActive = ref(false)
-  let uploadTaskCounter = 0
   let siteFileDragDepth = 0
   let suppressUploadBubbleClickUntil = 0
   let uploadPanelDragPointerId: number | null = null
-  const uploadTaskAbortControllers = new Map<string, AbortController>()
   let stopEnabledWatch: (() => void) | null = null
 
-  const uploadInProgressCount = computed(
-    () => uploadTasks.value.filter((task) => task.status === 'uploading').length,
-  )
-  const uploadPanelHasTasks = computed(() => uploadTasks.value.length > 0)
-
-  function uploadPanelWidthFor(collapsed: boolean, hasTasks: boolean): number {
-    if (collapsed) return UPLOAD_PANEL_COLLAPSED_SIZE
-    return hasTasks ? UPLOAD_PANEL_TASK_WIDTH : UPLOAD_PANEL_WIDTH
+  const viewport = ref(uploadPanelViewportSize())
+  function uploadPanelCurrentWidth() {
+    if (uploadPanelCollapsed.value) return UPLOAD_PANEL_COLLAPSED_SIZE
+    return Math.min(queue.tasks.length ? 364 : 288, Math.max(160, viewport.value.w - 2 * UPLOAD_PANEL_GAP))
   }
-
-  function uploadPanelHeightFor(collapsed: boolean, hasTasks: boolean): number {
-    if (collapsed) return UPLOAD_PANEL_COLLAPSED_SIZE
-    return hasTasks ? UPLOAD_PANEL_TASK_HEIGHT : UPLOAD_PANEL_HEIGHT
+  function uploadPanelCurrentHeight() {
+    if (uploadPanelCollapsed.value) return UPLOAD_PANEL_COLLAPSED_SIZE
+    const ideal = queue.tasks.length ? 156 + Math.min(queue.tasks.length, 5) * 76 : 164
+    return Math.min(ideal, Math.max(140, viewport.value.h - 2 * UPLOAD_PANEL_GAP - 20))
   }
 
   const uploadPanelStyle = computed(() => ({
-    width: `${uploadPanelCurrentWidth()}px`,
-    height: `${uploadPanelCurrentHeight()}px`,
-    right: `${uploadPanelEdge.value.right}px`,
-    bottom: `${uploadPanelEdge.value.bottom}px`,
-    left: 'auto',
-    top: 'auto',
+    '--panel-width': `${uploadPanelCurrentWidth()}px`,
+    '--panel-height': `${uploadPanelCurrentHeight()}px`,
+    '--panel-right': `${uploadPanelEdge.value.right}px`,
+    '--panel-bottom': `${uploadPanelEdge.value.bottom}px`,
   }))
-
-  function uploadPanelCurrentWidth() {
-    return uploadPanelWidthFor(uploadPanelCollapsed.value, uploadPanelHasTasks.value)
-  }
-
-  function uploadPanelCurrentHeight() {
-    return uploadPanelHeightFor(uploadPanelCollapsed.value, uploadPanelHasTasks.value)
-  }
 
   function uploadPanelViewportSize() {
     const vv = window.visualViewport
@@ -94,6 +68,7 @@ export function useGalleryUploadPanel(options: {
   }
 
   function syncUploadPanelInViewport() {
+    viewport.value = uploadPanelViewportSize()
     if (!uploadPanelPositionInitialized.value) {
       resetUploadPanelToBottomRight()
       return
@@ -104,64 +79,7 @@ export function useGalleryUploadPanel(options: {
     )
   }
 
-  function openUploadFilePicker() {
-    uploadPanelFileInputRef.value?.click()
-  }
-
-  function formatUploadBytes(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes < 0) return '—'
-    if (bytes === 0) return '0 B'
-    const units = ['B', 'KB', 'MB', 'GB'] as const
-    let v = bytes
-    let u = 0
-    while (v >= 1024 && u < units.length - 1) {
-      v /= 1024
-      u++
-    }
-    const d = u === 0 ? 0 : v >= 100 ? 0 : v >= 10 ? 1 : 2
-    return `${v.toFixed(d)} ${units[u]}`
-  }
-
-  function normalizeUploadProgress(loaded: number, total: number): number {
-    if (total <= 0) return 0
-    const ratio = Math.round((loaded / total) * 100)
-    if (!Number.isFinite(ratio)) return 0
-    return Math.min(100, Math.max(0, ratio))
-  }
-
-  function updateUploadTask(id: string, patch: Partial<UploadTask>) {
-    uploadTasks.value = uploadTasks.value.map((task) =>
-      task.id === id ? { ...task, ...patch } : task,
-    )
-  }
-
-  function trimUploadTasks() {
-    const uploading = uploadTasks.value.filter((task) => task.status === 'uploading')
-    const finished = uploadTasks.value
-      .filter((task) => task.status !== 'uploading')
-      .slice(0, Math.max(0, MAX_UPLOAD_TASK_COUNT - uploading.length))
-    uploadTasks.value = [...uploading, ...finished]
-  }
-
-  function isCanceledUploadError(err: unknown): boolean {
-    if (axios.isAxiosError(err) && err.code === 'ERR_CANCELED') return true
-    if (err instanceof DOMException && err.name === 'AbortError') return true
-    return false
-  }
-
-  function uploadErrorText(err: unknown): string {
-    if (isCanceledUploadError(err)) return '已取消'
-    if (axios.isAxiosError(err)) {
-      const status = err.response?.status
-      const body =
-        typeof err.response?.data === 'string' ? err.response.data.toLowerCase() : ''
-      if (status === 401) return '未登录或登录已过期'
-      if (status === 404) return '目标画廊不存在'
-      if (status === 507 || body.includes('storage quota')) return '存储空间不足'
-      if (status && status >= 500) return '服务器上传失败'
-    }
-    return '上传失败'
-  }
+  watch(() => queue.tasks.length, syncUploadPanelInViewport)
 
   function setUploadPanelCollapsedWithBottomRightAnchor(nextCollapsed: boolean) {
     if (uploadPanelCollapsed.value === nextCollapsed) return
@@ -177,100 +95,15 @@ export function useGalleryUploadPanel(options: {
     )
   }
 
-  async function uploadFilesToCurrentGallery(filesInput: readonly File[]) {
-    const batches = buildLivePhotoUploadBatches(filesInput.filter((file) => file.size > 0))
-    if (batches.length === 0) return
-    if (!options.enabled()) return
+  function onUploadFilesPicked(files: FileList | File[] | null, selectedId?: string) {
+    if (!files?.length || !options.enabled()) return
     setUploadPanelCollapsedWithBottomRightAnchor(false)
-    const targetFolderKey = options.folderKey()
-    const tasks = batches.map((batch) => {
-      uploadTaskCounter += 1
-      const total = batch.main.size + (batch.motion?.size ?? 0)
-      const task: UploadTask = {
-        id: `upload-${Date.now()}-${uploadTaskCounter}`,
-        name: batch.motion ? `${batch.label} + 实况` : batch.label,
-        loaded: 0,
-        total: Math.max(1, total),
-        progress: 0,
-        status: 'uploading',
-        errorText: '',
-      }
-      return { task, batch }
-    })
-    uploadTasks.value = [...tasks.map((entry) => entry.task), ...uploadTasks.value].slice(
-      0,
-      MAX_UPLOAD_TASK_COUNT,
-    )
-    await Promise.all(
-      tasks.map(async ({ task, batch }) => {
-        const controller = new AbortController()
-        uploadTaskAbortControllers.set(task.id, controller)
-        try {
-          await uploadCategoryFile(
-            targetFolderKey,
-            batch.main,
-            ({ loaded, total }) => {
-              updateUploadTask(task.id, {
-                loaded,
-                total,
-                progress: normalizeUploadProgress(loaded, total),
-                status: 'uploading',
-                errorText: '',
-              })
-            },
-            controller.signal,
-            batch.motion,
-          )
-          updateUploadTask(task.id, {
-            loaded: task.total,
-            total: task.total,
-            progress: 100,
-            status: 'success',
-            errorText: '',
-          })
-        } catch (error) {
-          if (isCanceledUploadError(error)) {
-            updateUploadTask(task.id, {
-              status: 'canceled',
-              errorText: '',
-            })
-            return
-          }
-          updateUploadTask(task.id, {
-            status: 'error',
-            errorText: uploadErrorText(error),
-          })
-        } finally {
-          uploadTaskAbortControllers.delete(task.id)
-        }
-      }),
-    )
-    trimUploadTasks()
-    if (targetFolderKey === options.folderKey()) {
-      await options.onReloadCategory()
-    }
-  }
-
-  function cancelUploadTask(taskId: string) {
-    const hit = uploadTaskAbortControllers.get(taskId)
-    if (!hit) return
-    hit.abort()
-  }
-
-  function onUploadFileSelected(event: Event) {
-    const target = event.target
-    if (!(target instanceof HTMLInputElement)) return
-    const files = target.files ? Array.from(target.files) : []
-    void uploadFilesToCurrentGallery(files)
-    target.value = ''
-  }
-
-  function onUploadFilesPicked(files: FileList | null) {
-    if (!files) return
-    void uploadFilesToCurrentGallery(Array.from(files))
+    const folder = selectedId ? queue.tasks.find(t => t.id === selectedId)?.folder : options.folderKey()
+    if (folder) queue.enqueue(folder, Array.from(files), selectedId)
   }
 
   function dragEventHasFiles(event: DragEvent): boolean {
+    if (event.defaultPrevented || document.querySelector('.item-edit')) return false
     const types = event.dataTransfer?.types
     if (!types) return false
     for (const t of types) {
@@ -315,7 +148,7 @@ export function useGalleryUploadPanel(options: {
     const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
     clearSiteFileDragState()
     if (!options.enabled() || files.length === 0) return
-    void uploadFilesToCurrentGallery(files)
+    onUploadFilesPicked(files)
   }
 
   function toggleUploadPanel() {
@@ -342,7 +175,8 @@ export function useGalleryUploadPanel(options: {
     uploadPanelEdge.value = clampUploadPanelEdge(right, bottom)
   }
 
-  function endUploadPanelDrag() {
+  function endUploadPanelDrag(event?: PointerEvent) {
+    if (event && event.pointerId !== uploadPanelDragPointerId) return
     if (uploadPanelDragMoved.value) {
       suppressUploadBubbleClickUntil = Date.now() + 180
     }
@@ -355,12 +189,14 @@ export function useGalleryUploadPanel(options: {
   }
 
   function onUploadPanelDragStart(event: PointerEvent) {
-    if (!options.enabled()) return
+    if (!options.enabled() || !event.isPrimary || event.button !== 0) return
     const target = event.currentTarget
     if (!(target instanceof HTMLElement)) return
     const panel = target.closest('.upload-float-panel')
     if (!(panel instanceof HTMLElement)) return
-    event.preventDefault()
+    // touch-action handles dragging. Canceling touch pointerdown suppresses
+    // the follow-up tap on WebKit, so leave native button activation intact.
+    if (event.pointerType === 'mouse') event.preventDefault()
     const rect = panel.getBoundingClientRect()
     uploadPanelDragStartPoint.value = { x: event.clientX, y: event.clientY }
     uploadPanelDragOffset.value = {
@@ -430,8 +266,6 @@ export function useGalleryUploadPanel(options: {
     window.removeEventListener('pointerdown', onUploadPanelPointerDown)
 
     endUploadPanelDrag()
-    for (const ctrl of uploadTaskAbortControllers.values()) ctrl.abort()
-    uploadTaskAbortControllers.clear()
     clearSiteFileDragState()
   }
 
@@ -440,17 +274,10 @@ export function useGalleryUploadPanel(options: {
     uploadPanelCollapsed,
     uploadPanelDragging,
     uploadPanelStyle,
-    uploadTasks,
-    uploadInProgressCount,
-    formatUploadBytes,
-    openUploadFilePicker,
-    cancelUploadTask,
-    onUploadFileSelected,
     onUploadFilesPicked,
     onUploadPanelDragStart,
     onUploadBubbleClick,
     toggleUploadPanel,
-    uploadPanelFileInputRef,
     setup,
     teardown,
   }

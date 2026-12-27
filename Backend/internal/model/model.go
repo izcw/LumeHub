@@ -21,7 +21,7 @@ type Subcategory struct {
 	// EncryptedPasswordHash 为查看密码的 SHA256 十六进制小写。
 	EncryptedPasswordHash string `json:"encryptedPasswordHash,omitempty"`
 	// APIEnabled indicates the public API is enabled for this gallery.
-	APIEnabled bool   `json:"apiEnabled,omitempty"`
+	APIEnabled bool `json:"apiEnabled,omitempty"`
 	// APIKeyHash is the SHA256 hex-lowercase hash of the public API key.
 	APIKeyHash string `json:"apiKeyHash,omitempty"`
 }
@@ -58,6 +58,8 @@ type Item struct {
 	LinkName string `json:"linkName,omitempty"`
 	// Thumbnail 为缩略图文件名（相对 folderKey）：thumb/{与 original 同主干}.jpg（PNG 原图为 .png）；编码与扩展名一致。
 	Thumbnail string `json:"thumbnail,omitempty"`
+	// 编辑时保留原件的缩略图，包括浏览器上传的封面。旧数据不含此字段。
+	OriginalThumbnail string `json:"originalThumbnail,omitempty"`
 	// GroupID 用于关联一组资源（如 JPG + ARW）。
 	GroupID string `json:"groupId,omitempty"`
 	// RawFilename 为组内原始文件（可选，如 .ARW），用于下载。
@@ -76,20 +78,20 @@ type ItemsDoc struct {
 
 // TrashEntry 回收站条目（软删除后保留原资源文件）。
 type TrashEntry struct {
-	FolderKey string `json:"folderKey"`
-	MajorName string `json:"majorName"`
-	SubName   string `json:"subName"`
-	MajorKey  string `json:"majorKey,omitempty"`
-	MajorID   int    `json:"majorId,omitempty"`
-	SubID     int    `json:"subId,omitempty"`
-	SubSort   int    `json:"subSort,omitempty"`
-	Layout    Layout `json:"layout,omitempty"`
-	ItemSortBy string `json:"itemSortBy,omitempty"`
-	Public    *bool  `json:"public,omitempty"`
-	Encrypted bool   `json:"encrypted,omitempty"`
+	FolderKey             string `json:"folderKey"`
+	MajorName             string `json:"majorName"`
+	SubName               string `json:"subName"`
+	MajorKey              string `json:"majorKey,omitempty"`
+	MajorID               int    `json:"majorId,omitempty"`
+	SubID                 int    `json:"subId,omitempty"`
+	SubSort               int    `json:"subSort,omitempty"`
+	Layout                Layout `json:"layout,omitempty"`
+	ItemSortBy            string `json:"itemSortBy,omitempty"`
+	Public                *bool  `json:"public,omitempty"`
+	Encrypted             bool   `json:"encrypted,omitempty"`
 	EncryptedPasswordHash string `json:"encryptedPasswordHash,omitempty"`
-	DeletedAt string `json:"deletedAt"`
-	Item      Item   `json:"item"`
+	DeletedAt             string `json:"deletedAt"`
+	Item                  Item   `json:"item"`
 }
 
 type TrashDoc struct {
@@ -153,10 +155,11 @@ type PatchItemOrderBody struct {
 }
 
 type PatchItemBody struct {
-	LinkName     string   `json:"linkName,omitempty"`
-	Title        string   `json:"title,omitempty"`
-	Tags         []string `json:"tags,omitempty"`
-	RevertEdited bool     `json:"revertEdited,omitempty"`
+	LinkName          string   `json:"linkName,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
+	RevertEdited      bool     `json:"revertEdited,omitempty"`
+	ExpectedUpdatedAt *string  `json:"expectedUpdatedAt,omitempty"`
 }
 
 type TransferItemBody struct {

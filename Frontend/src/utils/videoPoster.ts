@@ -44,12 +44,13 @@ async function seekVideo(video: HTMLVideoElement, seconds: number): Promise<void
 
 function canvasMostlyBlack(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
   const step = Math.max(4, Math.floor(Math.min(w, h) / 48))
+  const pixels = ctx.getImageData(0, 0, w, h).data
   let dark = 0
   let total = 0
   for (let y = 0; y < h; y += step) {
     for (let x = 0; x < w; x += step) {
-      const p = ctx.getImageData(x, y, 1, 1).data
-      const lum = 0.299 * (p[0] ?? 0) + 0.587 * (p[1] ?? 0) + 0.114 * (p[2] ?? 0)
+      const offset = (y * w + x) * 4
+      const lum = 0.299 * pixels[offset]! + 0.587 * pixels[offset + 1]! + 0.114 * pixels[offset + 2]!
       if (lum < 24) dark++
       total++
     }
@@ -91,18 +92,23 @@ export async function captureVideoPosterBlob(
   if (typeof document === 'undefined' || typeof URL === 'undefined') return null
 
   const url = URL.createObjectURL(file)
+  const video = document.createElement('video')
   try {
-    const video = document.createElement('video')
     video.muted = true
     video.playsInline = true
     video.preload = 'auto'
     video.setAttribute('webkit-playsinline', 'true')
     await new Promise<void>((resolve, reject) => {
-      const onErr = () => reject(new Error('video load failed'))
+      const timer = window.setTimeout(() => reject(new Error('video metadata timeout')), 12_000)
+      const onErr = () => {
+        window.clearTimeout(timer)
+        reject(new Error('video load failed'))
+      }
       video.addEventListener('error', onErr, { once: true })
       video.addEventListener(
         'loadedmetadata',
         () => {
+          window.clearTimeout(timer)
           video.removeEventListener('error', onErr)
           resolve()
         },
@@ -128,6 +134,8 @@ export async function captureVideoPosterBlob(
   } catch {
     return null
   } finally {
+    video.removeAttribute('src')
+    video.load()
     URL.revokeObjectURL(url)
   }
 }

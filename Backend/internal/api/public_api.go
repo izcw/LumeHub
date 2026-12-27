@@ -75,6 +75,7 @@ func (h *Handler) handleCategoriesAPISettingsPatch(w http.ResponseWriter, r *htt
 // --- /api/v1/{folderKey}/... ---
 
 func (h *Handler) handlePublicAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/")
 	rest = strings.Trim(rest, "/")
 	if rest == "" {
@@ -230,7 +231,7 @@ func (h *Handler) publicAPIGetItem(w http.ResponseWriter, r *http.Request, folde
 }
 
 func (h *Handler) publicAPIUploadItem(w http.ResponseWriter, r *http.Request, folderKey string) {
-	if err := r.ParseMultipartForm(512 << 20); err != nil {
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		apiBadRequest(w, "invalid multipart form")
 		return
 	}
@@ -282,7 +283,7 @@ func (h *Handler) publicAPIUploadItem(w http.ResponseWriter, r *http.Request, fo
 }
 
 func (h *Handler) publicAPIReplaceItem(w http.ResponseWriter, r *http.Request, folderKey, itemID string) {
-	if err := r.ParseMultipartForm(512 << 20); err != nil {
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		apiBadRequest(w, "invalid multipart form")
 		return
 	}

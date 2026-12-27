@@ -3,34 +3,53 @@
     :open="open"
     title="编辑资源"
     fullscreen
-    :body-padded="true"
+    :body-padded="false"
     :show-actions="false"
     :z-index="zIndex"
     @close="emitClose"
   >
+    <template #title>
+      <div class="edit-heading">
+        <strong>编辑资源</strong>
+        <span class="edit-heading__name" :title="previewFileName">{{ previewFileName }}</span>
+        <span v-if="replacementTask?.draftStorage && !replacementTask.stale" class="edit-heading__state" role="status">
+          {{ replacementTask.draftStorage === 'local' ? '本地草稿' : '仅本页保留' }}
+        </span>
+        <span v-else-if="hasPendingChanges" class="edit-heading__state" role="status">未保存</span>
+      </div>
+    </template>
     <div
+      ref="dialogRoot"
       class="item-edit"
       :class="{
         'is-stack-layout': isStackLayout,
-        'is-crop-tab': activeTab === 'crop',
+        'is-crop-tab': editingCrop,
         'is-basic-tab': activeTab === 'basic',
+        'is-document-tab':
+          activeTab === 'text' || activeTab === 'archive' || activeTab === 'office',
       }"
+      :aria-busy="busy"
+      :inert="!!confirmation"
+      tabindex="-1"
+      @dragenter.stop.prevent
+      @dragover.stop.prevent
+      @drop.stop.prevent
     >
       <nav class="item-edit__nav-rail" aria-label="编辑导航">
-        <div
+        <button
           v-for="tab in visibleTabs"
           :key="tab.id"
+          type="button"
           class="item-edit__nav-btn"
           :class="{ 'is-active': activeTab === tab.id }"
           :title="tab.label"
-          role="button"
-          tabindex="0"
+          :aria-pressed="activeTab === tab.id"
+          :disabled="busy || ((!!replaceFile || !!replacementTask) && tab.id !== 'basic' && tab.id !== 'files')"
           @click="activeTab = tab.id"
-          @keydown.enter.prevent="activeTab = tab.id"
         >
-          <img class="item-edit__nav-icon" :src="tab.icon" :alt="tab.label" width="20" height="20" />
+          <img class="item-edit__nav-icon" :src="tab.icon" alt="" width="20" height="20" />
           <span class="item-edit__nav-text">{{ tab.short }}</span>
-        </div>
+        </button>
       </nav>
 
       <div class="item-edit__content">
@@ -39,64 +58,55 @@
           <p v-if="activeTabDesc" class="item-edit__content-desc">{{ activeTabDesc }}</p>
         </div>
 
-        <div class="item-edit__content-body">
+        <div ref="contentBody" class="item-edit__content-body" :inert="busy">
+          <p v-if="imageEditNote && activeTab !== 'files'" class="info-note">{{ imageEditNote }}</p>
+          <div v-if="toolId" ref="toolPanel" v-show="activeTab === toolId"></div>
           <template v-if="activeTab === 'basic'">
-            <div class="item-edit__section">
-              <div class="info-grid">
-                <div v-for="row in infoRows" :key="row.label" class="info-row">
-                  <span class="info-row__label">{{ row.label }}</span>
-                  <div class="info-row__value-wrap">
-                    <span v-if="row.kind === 'tag'" class="info-tag">{{ row.value }}</span>
-                    <button
-                      v-else-if="row.copyable"
-                      type="button"
-                      class="info-link"
-                      title="点击复制"
-                      @click="row.copyKind === 'shareableShortLink' ? copyShareableShortLink() : copyInfoValue(row.value)"
-                    >
-                      {{ row.value }}
-                    </button>
-                    <span v-else class="info-row__value" :title="row.value">{{ row.value }}</span>
-                  </div>
-                </div>
-              </div>
+            <div class="asset-summary">
+              <span class="asset-format">{{ previewFormatLabel }}</span>
+              <span>{{ previewKindLabel }}</span>
+              <span>{{ previewSizeText }}</span>
+              <span v-if="isImage && cropReady">{{ naturalSizeText }}</span>
+              <span v-if="canRevertEdited">编辑版</span>
             </div>
-
-            <DetailsCollapse v-if="exifRows.length" summary="镜头信息">
-              <div class="info-grid info-grid--compact">
-                <div v-for="row in exifRows" :key="row.label" class="info-row">
-                  <span class="info-row__label">{{ row.label }}</span>
-                  <span class="info-row__value">{{ row.value }}</span>
-                </div>
-              </div>
-            </DetailsCollapse>
-
-            <div class="item-edit__divider" aria-hidden="true" />
-
             <div class="item-edit__section">
-              <label class="item-edit__field">
-                <span>短链接别名</span>
-                <Input v-model="linkStemModel" type="text" placeholder="例如 report_v2.final" />
-                <button
-                  v-if="shareableShortLinkPreview"
-                  type="button"
-                  class="item-edit__copy-chip"
-                  title="点击复制短链"
-                  @click="copyShareableShortLink"
-                >
-                  {{ shareableShortLinkPreview }}
-                </button>
-                <p v-else class="item-edit__hint item-edit__hint--placeholder">
-                  预览：{{ resourceOrigin }}/resource/别名
-                </p>
-              </label>
               <label class="item-edit__field">
                 <span>标题</span>
-                <Input v-model="titleModel" type="text" placeholder="可选" />
+                <Input v-model="titleModel" placeholder="为资源添加标题" />
               </label>
+              <div class="item-edit__field">
+                <label for="resource-alias">短链接别名</label>
+                <Input
+                  id="resource-alias"
+                  v-model="linkStemModel"
+                  placeholder="例如 report_v2.final"
+                />
+                <p v-if="aliasError" role="alert" class="edit-validation">{{ aliasError }}</p>
+                <button
+                  v-else-if="shareableShortLinkPreview"
+                  type="button"
+                  class="alias-link"
+                  :title="shareableShortLinkPreview"
+                  aria-label="复制短链接"
+                  @click="copyShareableShortLink"
+                >
+                  <span>{{ shareableShortLinkPreview }}</span
+                  ><img :src="iconCopy" alt="" width="15" height="15" />
+                </button>
+              </div>
               <div class="item-edit__field">
                 <span>标签</span>
                 <div class="tag-picker">
+                  <div class="tag-picker__add">
+                    <Input
+                      v-model="newTagInput"
+                      placeholder="输入新标签，回车添加"
+                      @keydown.enter.prevent="addNewTag"
+                    />
+                    <Button type="info" :disabled="!newTagInput.trim()" @click="addNewTag"
+                      >添加</Button
+                    >
+                  </div>
                   <div class="tag-picker__chips">
                     <button
                       v-for="tag in allTagOptions"
@@ -104,32 +114,115 @@
                       type="button"
                       class="tag-picker__chip"
                       :class="{ 'is-selected': selectedTags.includes(tag) }"
+                      :aria-pressed="selectedTags.includes(tag)"
                       @click="toggleTag(tag)"
                     >
                       {{ tag }}
                     </button>
                   </div>
-                  <div class="tag-picker__add">
-                    <Input
-                      v-model="newTagInput"
-                      type="text"
-                      placeholder="新增标签，回车添加"
-                      @keydown.enter.prevent="addNewTag"
-                    />
-                    <Button type="info"  native-type="button" @click="addNewTag">添加</Button>
+                </div>
+              </div>
+              <div v-if="payload?.isLivePhoto" class="info-note">编辑静图时会保留实况视频。</div>
+              <div v-if="folderAccessHint" class="info-note">{{ folderAccessHint }}</div>
+            </div>
+            <DetailsCollapse summary="详细信息">
+              <div class="info-grid info-grid--compact">
+                <div v-for="row in infoRows" :key="row.label" class="info-row">
+                  <span class="info-row__label">{{ row.label }}</span>
+                  <div class="info-row__value-wrap">
+                    <button
+                      v-if="row.copyable"
+                      type="button"
+                      class="info-link"
+                      title="点击复制"
+                      @click="copyInfoValue(row.value)"
+                    >
+                      {{ row.value }}
+                    </button>
+                    <span v-else class="info-row__value">{{ row.value }}</span>
                   </div>
                 </div>
               </div>
-              <label class="item-edit__field">
-                <span>替换原文件</span>
-                <div class="item-edit__replace">
-                  <div class="item-edit__replace-name">{{ replaceFileName || '未选择文件' }}</div>
-                  <Button type="info" native-type="button" @click="openReplacePicker">选择</Button>
-                  <input ref="replaceInputRef" class="item-edit__file-input" type="file" @change="onReplaceSelected" />
+            </DetailsCollapse>
+            <DetailsCollapse
+              v-if="isImage && cropReady && !replaceFile"
+              v-model:open="exifOpen"
+              summary="镜头信息"
+            >
+              <div v-if="exifRows.length" class="info-grid info-grid--compact">
+                <div v-for="row in exifRows" :key="row.label" class="info-row">
+                  <span class="info-row__label">{{ row.label }}</span>
+                  <span class="info-row__value">{{ row.value }}</span>
                 </div>
-              </label>
-              <div v-if="transferOptions.length" class="item-edit__field">
-                <span>转移到</span>
+              </div>
+              <p v-else class="tool-note">暂无镜头信息</p>
+            </DetailsCollapse>
+          </template>
+          <template v-else-if="activeTab === 'files'">
+            <div class="item-edit__section file-controls">
+              <h4 class="item-edit__sub-title">{{ canRevertEdited ? '当前编辑版' : '原文件' }}</h4>
+              <p class="file-controls__name">{{ downloadName }} · {{ previewSizeText }}</p>
+              <div class="tool-actions">
+                <Button type="info" :icon-src="iconDownload" @click="downloadCurrent"
+                  >下载当前文件</Button
+                >
+                <Button v-if="canRevertEdited" type="info" @click="onOriginalDownload"
+                  >下载原件</Button
+                >
+                <Button v-if="canRevertEdited" type="info" :disabled="busy || !!replacementTask" @click="ask('revert')">
+                  {{ isImage ? '还原原图' : '还原原件' }}
+                </Button>
+              </div>
+            </div>
+            <div class="item-edit__divider" />
+            <div class="item-edit__section file-controls">
+              <h4 class="item-edit__sub-title">替换文件</h4>
+              <input
+                ref="replaceInputRef"
+                class="item-edit__file-input"
+                type="file"
+                @change="onReplaceSelected"
+              />
+              <button
+                type="button"
+                class="file-drop"
+                :disabled="busy || hasContentChanges || restoringSource || (!!replacementTask && !!replaceFile)"
+                @click="openReplacePicker"
+                @drop.stop.prevent="chooseReplacement($event.dataTransfer?.files[0])"
+              >
+                <img :src="iconUpload" width="22" height="22" alt="" />
+                <strong>{{ replaceFile?.name || replacementTask?.name || '选择文件或拖到这里' }}</strong>
+                <span v-if="replacementTask && !replaceFile">
+                  {{ formatFileSize(replacementTask.total) }} · {{ pendingSourceLabel }}
+                </span>
+                <span v-else-if="replaceFile">
+                  {{ formatFileSize(replaceFile.size) }}{{ sourceHint }}
+                </span>
+                <span v-else>支持同格式文件，默认保留原件</span>
+              </button>
+              <p v-if="hasContentChanges" class="tool-note">
+                请先保存或复原正在编辑的内容，再替换文件。
+              </p>
+              <template v-if="replaceFile || replacementTask">
+                <div v-if="!replacing" class="tool-actions">
+                  <Checkbox v-if="canOverwriteOriginal" v-model="replaceOriginal" :disabled="!!replacementTask">
+                    覆盖原件
+                  </Checkbox>
+                  <Button type="info" size="small" @click="cancelReplacement">取消替换</Button>
+                </div>
+                <p v-if="replaceFile" class="tool-note">
+                  {{
+                    replaceOriginal
+                      ? '确认后会覆盖原件，并移除现有编辑版。'
+                      : '将作为编辑版保存，可随时还原原件。'
+                  }}
+                </p>
+              </template>
+            </div>
+            <template v-if="transferOptions.length">
+              <div class="item-edit__divider" />
+              <div class="item-edit__field">
+                <span>转移到其他画廊</span>
                 <div class="item-edit__transfer-row">
                   <Select
                     v-model="transferTargetFolderKey"
@@ -140,22 +233,15 @@
                   />
                   <Button
                     type="info"
-                    native-type="button"
-                    :disabled="!transferTargetFolderKey || transferSubmitting"
-                    @click="onTransfer"
+                    :disabled="!transferTargetFolderKey || busy || hasPendingChanges || !!replacementTask"
+                    @click="ask('transfer')"
                   >
                     {{ transferSubmitting ? '转移中…' : '转移' }}
                   </Button>
                 </div>
+                <p v-if="hasPendingChanges" class="tool-note">请先保存修改，再转移资源。</p>
               </div>
-              <div v-if="payload?.isLivePhoto" class="info-note info-note--live">
-                实况图包含静图与短视频；编辑保存仅影响静图，实况视频会保留。
-              </div>
-              <div v-if="payload?.useEdited" class="info-note">
-                当前展示编辑版；保存时写入 edited/，不会覆盖 original/ 原图。
-              </div>
-              <div v-if="folderAccessHint" class="info-note">{{ folderAccessHint }}</div>
-            </div>
+            </template>
           </template>
 
           <template v-else-if="activeTab === 'crop'">
@@ -167,25 +253,43 @@
             </div>
 
             <div class="item-edit__section item-edit__panel-actions">
-              <Button type="info" size="small" native-type="button" @click="editor.resetCrop(); repaint()">复原</Button>
+              <Button type="info" size="small" native-type="button" @click="resetCrop">复原</Button>
             </div>
 
             <form class="item-edit__section" @submit.prevent="editor.applyCropAspect(cropRatio)">
               <h4 class="item-edit__sub-title">比例预设</h4>
               <div class="item-edit__chip-grid item-edit__ratio-presets">
-                <button v-for="ratio in ratioPresets" :key="ratio" type="button"
-                  class="item-edit__chip-btn" :class="{ 'is-active': isCropRatioActive(ratio) }"
-                  :aria-pressed="isCropRatioActive(ratio)" :disabled="!cropReady"
-                  @click="selectCropRatio(ratio)">{{ ratio }}</button>
+                <button
+                  v-for="ratio in ratioPresets"
+                  :key="ratio"
+                  type="button"
+                  class="item-edit__chip-btn"
+                  :class="{ 'is-active': isCropRatioActive(ratio) }"
+                  :aria-pressed="isCropRatioActive(ratio)"
+                  :disabled="!cropReady"
+                  @click="selectCropRatio(ratio)"
+                >
+                  {{ ratio }}
+                </button>
               </div>
               <label class="item-edit__field">
                 <span>自定义比例</span>
                 <Input v-model="cropRatioText" placeholder="例如 16:9" />
               </label>
-              <p v-if="cropRatioText && !validCropRatio" class="item-edit__hint">请输入可在原图中框选的宽高比，例如 16:9。</p>
+              <p v-if="cropRatioText && !validCropRatio" class="item-edit__hint">
+                请输入可在原图中框选的宽高比，例如 16:9。
+              </p>
               <div class="item-edit__panel-actions">
-                <Button type="info" size="small" native-type="submit" :disabled="!validCropRatio">应用比例</Button>
-                <Button v-if="!commonRatioSelected" type="info" size="small" :disabled="!validCropRatio" @click="toggleSavedRatio">
+                <Button type="info" size="small" native-type="submit" :disabled="!validCropRatio"
+                  >应用比例</Button
+                >
+                <Button
+                  v-if="!commonRatioSelected"
+                  type="info"
+                  size="small"
+                  :disabled="!validCropRatio"
+                  @click="toggleSavedRatio"
+                >
                   {{ savedRatioSelected ? '删除比例预设' : '保存比例预设' }}
                 </Button>
               </div>
@@ -196,22 +300,40 @@
               <div class="item-edit__size-row">
                 <label class="item-edit__size-col">
                   <span class="item-edit__size-label">选框宽</span>
-                  <Input :model-value="cropDimensionText('w')" type="number" :disabled="!cropReady"
-                    @update:model-value="editCropDimension('w', $event)" @keydown.enter.prevent="endCropSizeEdit" />
+                  <Input
+                    :model-value="cropDimensionText('w')"
+                    type="number"
+                    :disabled="!cropReady"
+                    @update:model-value="editCropDimension('w', $event)"
+                    @keydown.enter.prevent="endCropSizeEdit"
+                  />
                 </label>
                 <span class="item-edit__size-sep" aria-hidden="true">×</span>
                 <label class="item-edit__size-col">
                   <span class="item-edit__size-label">选框高</span>
-                  <Input :model-value="cropDimensionText('h')" type="number" :disabled="!cropReady"
-                    @update:model-value="editCropDimension('h', $event)" @keydown.enter.prevent="endCropSizeEdit" />
+                  <Input
+                    :model-value="cropDimensionText('h')"
+                    type="number"
+                    :disabled="!cropReady"
+                    @update:model-value="editCropDimension('h', $event)"
+                    @keydown.enter.prevent="endCropSizeEdit"
+                  />
                 </label>
               </div>
               <label class="item-edit__field item-edit__field--check">
-                <Checkbox :model-value="editor.lockCropAspect.value" :disabled="!cropReady"
-                  @update:model-value="editor.recordEditHistory(); editor.lockCropAspect.value = $event">锁定宽高比</Checkbox>
+                <Checkbox
+                  :model-value="editor.lockCropAspect.value"
+                  :disabled="!cropReady"
+                  @update:model-value="toggleCropLock"
+                  >锁定宽高比</Checkbox
+                >
               </label>
-              <p v-if="cropDraft?.text" class="item-edit__hint">请输入正整数，选框宽高须在原图 {{ naturalSizeText }} 范围内。</p>
-              <p v-if="outputSizeText" class="item-edit__hint">实际导出尺寸为 {{ outputSizeText }} px</p>
+              <p v-if="cropDraft?.text" class="item-edit__hint">
+                请输入正整数，选框宽高须在原图 {{ naturalSizeText }} 范围内。
+              </p>
+              <p v-if="outputSizeText" class="item-edit__hint">
+                实际导出尺寸为 {{ outputSizeText }} px
+              </p>
             </div>
 
             <div class="item-edit__section">
@@ -243,10 +365,11 @@
                 </button>
               </div>
               <div class="item-edit__panel-actions">
-                <Button type="info" size="small" native-type="button" @click="resetTransformEdit">重置变换</Button>
+                <Button type="info" size="small" native-type="button" @click="resetTransformEdit"
+                  >重置变换</Button
+                >
               </div>
             </div>
-
           </template>
 
           <template v-if="activeTab === 'crop'">
@@ -259,14 +382,20 @@
                   type="button"
                   class="item-edit__preset-card"
                   :class="{ 'is-custom': preset.custom }"
+                  :aria-pressed="
+                    editor.presetFrame.value?.w === preset.width &&
+                    editor.presetFrame.value?.h === preset.height
+                  "
                   :disabled="!cropReady"
-                  @click="editor.applyPreset(preset)"
+                  @click="applySizePreset(preset)"
                 >
                   <span class="item-edit__preset-name">
                     {{ preset.label }}
                     <span v-if="preset.custom" class="item-edit__preset-badge">自定义</span>
                   </span>
-                  <span class="item-edit__preset-size">{{ preset.width }} × {{ preset.height }}</span>
+                  <span class="item-edit__preset-size"
+                    >{{ preset.width }} × {{ preset.height }}</span
+                  >
                   <span v-if="preset.desc" class="item-edit__preset-desc">{{ preset.desc }}</span>
                   <span
                     v-if="preset.custom"
@@ -300,7 +429,9 @@
                 </label>
               </div>
               <div class="item-edit__panel-actions">
-                <Button type="info" native-type="button" @click="fillCustomPresetFromCurrent">使用当前</Button>
+                <Button type="info" native-type="button" @click="fillCustomPresetFromCurrent"
+                  >使用当前</Button
+                >
                 <Button native-type="button" @click="saveCustomPreset">保存预设</Button>
               </div>
             </DetailsCollapse>
@@ -310,8 +441,13 @@
             <label class="item-edit__field">
               <span>水印文字</span>
               <div class="tag-picker__add">
-                <Input v-model="watermarkText" type="text" placeholder="例如 LumeHub" @focus="markEditHistory" />
-                <Button type="info"  native-type="button" @click="clearWatermarkView">清空</Button>
+                <Input
+                  v-model="watermarkText"
+                  type="text"
+                  placeholder="例如 LumeHub"
+                  @focus="markEditHistory"
+                />
+                <Button type="info" native-type="button" @click="clearWatermarkView">清空</Button>
               </div>
             </label>
 
@@ -341,17 +477,32 @@
 
             <DetailsCollapse summary="保存当前为自定义预设">
               <div class="tag-picker__add">
-                <Input v-model="customWatermarkLabel" type="text" placeholder="预设名称，留空则用当前文字" />
+                <Input
+                  v-model="customWatermarkLabel"
+                  type="text"
+                  placeholder="预设名称，留空则用当前文字"
+                />
                 <Button native-type="button" @click="saveCustomWatermarkPreset">保存</Button>
               </div>
             </DetailsCollapse>
 
             <label class="item-edit__field item-edit__field--slider">
-              <span>字体大小 <em>{{ watermarkFontSize > 0 ? `${watermarkFontSize}px` : '自动' }}</em></span>
-              <RangeSlider v-model="watermarkFontSize" :min="0" :max="120" accent-color="#000" @pointerdown="markEditHistory" />
+              <span
+                >字体大小
+                <em>{{ watermarkFontSize > 0 ? `${watermarkFontSize}px` : '自动' }}</em></span
+              >
+              <RangeSlider
+                v-model="watermarkFontSize"
+                :min="0"
+                :max="120"
+                accent-color="#000"
+                @pointerdown="markEditHistory"
+              />
             </label>
             <label class="item-edit__field item-edit__field--slider">
-              <span>文字紧凑度 <em>{{ watermarkCompactnessLabel }}</em></span>
+              <span
+                >文字紧凑度 <em>{{ watermarkCompactnessLabel }}</em></span
+              >
               <RangeSlider
                 v-model="watermarkCompactness"
                 :min="50"
@@ -361,12 +512,28 @@
               />
             </label>
             <label class="item-edit__field item-edit__field--slider">
-              <span>透明度 <em>{{ watermarkOpacity }}%</em></span>
-              <RangeSlider v-model="watermarkOpacity" :min="10" :max="100" accent-color="#000" @pointerdown="markEditHistory" />
+              <span
+                >透明度 <em>{{ watermarkOpacity }}%</em></span
+              >
+              <RangeSlider
+                v-model="watermarkOpacity"
+                :min="10"
+                :max="100"
+                accent-color="#000"
+                @pointerdown="markEditHistory"
+              />
             </label>
             <label class="item-edit__field item-edit__field--slider">
-              <span>旋转 <em>{{ watermarkRotation }}°</em></span>
-              <RangeSlider v-model="watermarkRotation" :min="-180" :max="180" accent-color="#000" @pointerdown="markEditHistory" />
+              <span
+                >旋转 <em>{{ watermarkRotation }}°</em></span
+              >
+              <RangeSlider
+                v-model="watermarkRotation"
+                :min="-180"
+                :max="180"
+                accent-color="#000"
+                @pointerdown="markEditHistory"
+              />
             </label>
             <label class="item-edit__field">
               <span>位置</span>
@@ -378,27 +545,46 @@
             </label>
             <template v-if="watermarkPosition === 'custom'">
               <label class="item-edit__field item-edit__field--slider">
-                <span>水平 <em>{{ watermarkCustomX }}%</em></span>
-                <RangeSlider v-model="watermarkCustomX" accent-color="#000" @pointerdown="markEditHistory" />
+                <span
+                  >水平 <em>{{ watermarkCustomX }}%</em></span
+                >
+                <RangeSlider
+                  v-model="watermarkCustomX"
+                  accent-color="#000"
+                  @pointerdown="markEditHistory"
+                />
               </label>
               <label class="item-edit__field item-edit__field--slider">
-                <span>垂直 <em>{{ watermarkCustomY }}%</em></span>
-                <RangeSlider v-model="watermarkCustomY" accent-color="#000" @pointerdown="markEditHistory" />
+                <span
+                  >垂直 <em>{{ watermarkCustomY }}%</em></span
+                >
+                <RangeSlider
+                  v-model="watermarkCustomY"
+                  accent-color="#000"
+                  @pointerdown="markEditHistory"
+                />
               </label>
             </template>
           </template>
 
           <template v-else-if="activeTab === 'export'">
             <p class="item-edit__hint">
-              “下载原图”会直接下载原始文件；“下载压缩图片”按当前裁切、尺寸、水印和质量设置导出。
+              下载原图保留原始文件。下载编辑版会应用当前裁切、水印和质量设置。
               <template v-if="payload?.fileSize">
                 当前{{ sourceVersionLabel }}约 {{ formatFileSize(payload.fileSize) }}。
               </template>
             </p>
 
             <label class="item-edit__field item-edit__field--slider">
-              <span>图片质量 <em>{{ exportQualitySummaryText }}</em></span>
-              <RangeSlider v-model="exportQualityPercent" :min="10" :max="100" accent-color="#000" />
+              <span
+                >图片质量 <em>{{ exportQualitySummaryText }}</em></span
+              >
+              <RangeSlider
+                v-model="exportQualityPercent"
+                :min="10"
+                :max="100"
+                accent-color="#000"
+              />
             </label>
 
             <div class="item-edit__export-estimate" aria-live="polite">
@@ -410,7 +596,13 @@
                 {{ exportEstimateDisplay }}
               </span>
               <p class="item-edit__hint item-edit__hint--tight">
-                按当前裁切、输出尺寸与水印试编码（{{ exportEstimateFormatHint }}），与磁盘上的原版 JPEG 体积可能相差较大，仅供参考。
+                <template v-if="exportEstimateLoading"
+                  >正在生成 {{ exportEstimateFormatHint }} 预览…</template
+                >
+                <template v-else-if="exportPreviewUrl"
+                  >保存和下载将使用当前 {{ exportEstimateFormatHint }} 预览。</template
+                >
+                <template v-else>暂时无法生成预览，请重试。</template>
               </p>
             </div>
 
@@ -429,7 +621,9 @@
                   @click="applyExportQualityPreset(preset)"
                 >
                   {{ preset.label }}
-                  <span v-if="preset.desc && !preset.custom" class="item-edit__chip-meta">{{ preset.desc }}</span>
+                  <span v-if="preset.desc && !preset.custom" class="item-edit__chip-meta">{{
+                    preset.desc
+                  }}</span>
                   <span
                     v-if="preset.custom"
                     class="item-edit__chip-remove"
@@ -455,7 +649,7 @@
                 :disabled="!cropReady || saving"
                 @click="onExportDownload"
               >
-                下载压缩图片
+                {{ exportEncoding === 'png' ? '下载无损图片' : '下载压缩图片' }}
               </Button>
               <Button
                 type="info"
@@ -463,46 +657,80 @@
                 :disabled="saving"
                 @click="onOriginalDownload"
               >
-                下载原图<span v-if="payload?.fileSize && !payload.useEdited">（约 {{ formatFileSize(payload.fileSize) }}）</span>
+                下载原图<span v-if="payload?.fileSize && !payload.useEdited"
+                  >（约 {{ formatFileSize(payload.fileSize) }}）</span
+                >
               </Button>
             </div>
           </template>
-
-          <p v-if="errorText" class="item-edit__error">{{ errorText }}</p>
         </div>
-
-        <div v-if="showContentFooter" class="item-edit__footer">
-          <Button
-            v-if="showFooterCloseAndSave"
-            type="info"
-            native-type="button"
-            @click="emitClose"
-          >
-            关闭
-          </Button>
-          <div v-if="showFooterCloseAndSave || canRevertEdited" class="item-edit__footer-main">
+        <div class="item-edit__footer">
+          <UploadTaskProgress
+            v-if="replacementTask"
+            class="item-edit__progress"
+            :task="replacementTask"
+          />
+          <p v-if="errorText" class="item-edit__error" role="alert">{{ errorText }}</p>
+          <template v-if="canPauseReplacement && replacementTask">
+            <Button type="info" @click="cancelReplacement">取消替换</Button>
+            <Button @click="uploadQueue.pause(replacementTask.id)">暂停上传</Button>
+          </template>
+          <template v-else>
+            <Button type="info" :disabled="busy" @click="emitClose">关闭</Button>
             <Button
-              v-if="canRevertEdited"
-              type="info"
-              native-type="button"
-              :disabled="saving"
-              @click="onRevertEdited"
-            >
-              还原原图
-            </Button>
+              v-if="replacementTask && !replaceFile && !replacing && !replacementTask.stale"
+              :disabled="restoringSource"
+              @click="pickReplacementFile"
+            >{{ restoringSource ? '正在恢复…' : '重选文件' }}</Button>
             <Button
-              v-if="showFooterCloseAndSave"
-              native-type="button"
-              :disabled="saving || !hasPendingChanges"
-              @click="onSave()"
+              v-else-if="!replacementTask?.stale"
+              :disabled="busy || !hasPendingChanges || (!!aliasError && activeTab === 'basic') || !!activeTool?.blocked"
+              @click="requestSave"
             >
-              {{ saving ? '保存中…' : '应用编辑' }}
+              {{ replacing ? '正在保存…' : saving ? saveLabel : replacementTask ? '继续上传' : '应用编辑' }}
             </Button>
-          </div>
+          </template>
         </div>
       </div>
 
-      <section v-if="isImage" class="item-edit__preview">
+      <section v-if="replacementPreview" class="item-edit__preview item-edit__preview--file">
+        <div class="file-preview">
+          <img
+            v-if="isImage && replacementUrl"
+            class="replacement-image"
+            :src="replacementUrl"
+            alt="待替换图片"
+          />
+          <video
+            v-else-if="previewMediaKind === 'video' && replacementUrl"
+            :src="replacementUrl"
+            controls
+            playsinline
+            preload="metadata"
+          />
+          <audio
+            v-else-if="previewMediaKind === 'audio' && replacementUrl"
+            :src="replacementUrl"
+            controls
+            preload="metadata"
+          />
+          <GalleryFilePreview
+            v-else
+            :src="replacementPreview.name"
+            :file-name="replacementPreview.name"
+            :format="previewFormatLabel"
+            :media-kind="previewMediaKind"
+            :file-size="replacementPreview.size"
+          />
+          <span v-if="replaceFile">待替换 · {{ replaceFile.name }}</span>
+          <span v-else role="status">{{ pendingSourceLabel }}</span>
+        </div>
+      </section>
+      <section v-else-if="isImage" class="item-edit__preview" :inert="busy">
+        <div v-if="!cropReady" class="image-loading" role="status">
+          {{ imageError || '正在载入图片…' }}
+          <Button v-if="imageError" type="info" @click="loadPreview">重试</Button>
+        </div>
         <div class="item-edit__preview-head">
           <div class="item-edit__preview-meta">
             <span class="item-edit__preview-dim">
@@ -547,25 +775,51 @@
             </div>
             <div v-if="editingCrop" class="item-edit__canvas-zoom">
               <RangeSlider
-                :model-value="canvasZoomPercent" :min="1" :max="400" :disabled="!cropReady"
-                aria-label="画布缩放" :aria-valuetext="canvasZoomPercent + '%'"
+                :model-value="canvasZoomPercent"
+                :min="1"
+                :max="400"
+                :disabled="!cropReady"
+                aria-label="画布缩放"
+                :aria-valuetext="canvasZoomPercent + '%'"
                 @update:model-value="editor.setCanvasZoom"
               />
-              <button type="button" class="item-edit__zoom-badge" title="恢复到 100%"
+              <button
+                type="button"
+                class="item-edit__zoom-badge"
+                title="恢复到 100%"
                 :aria-label="`画布缩放 ${canvasZoomPercent}%，恢复到 100%`"
-                @click="editor.setCanvasZoom(100)">{{ canvasZoomPercent }}%</button>
+                @click="editor.setCanvasZoom(100)"
+              >
+                {{ canvasZoomPercent }}%
+              </button>
             </div>
-            <template v-if="(isZoomed || (editingCrop && canvasZoomPercent !== 100)) && !showOutputPreview">
-              <span v-if="!editingCrop" class="item-edit__zoom-badge">{{ Math.round(zoom * 100) }}%</span>
-              <button type="button" class="item-edit__zoom-reset" @click="resetZoomView">重置视图</button>
+            <template
+              v-if="(isZoomed || (editingCrop && canvasZoomPercent !== 100)) && !showOutputPreview"
+            >
+              <span v-if="!editingCrop" class="item-edit__zoom-badge"
+                >{{ Math.round(zoom * 100) }}%</span
+              >
+              <button type="button" class="item-edit__zoom-reset" @click="resetZoomView">
+                重置视图
+              </button>
             </template>
           </div>
         </div>
-        <div v-if="showOutputPreview" class="item-edit__output-stage" :aria-busy="exportEstimateLoading">
+        <div
+          v-if="showOutputPreview"
+          class="item-edit__output-stage"
+          :aria-busy="exportEstimateLoading"
+        >
           <img v-if="exportPreviewUrl" :src="exportPreviewUrl" alt="输出预览" />
-          <span v-else-if="cropReady && !exportEstimateLoading">无法生成导出预览</span>
+          <span v-else-if="cropReady">{{
+            exportEstimateLoading ? '正在生成预览…' : '当前浏览器无法生成预览，请减小裁切范围后再试'
+          }}</span>
         </div>
-        <div v-show="!showOutputPreview" class="item-edit__viewport" :class="{ 'is-compact-stage': isStackLayout }">
+        <div
+          v-show="!showOutputPreview"
+          class="item-edit__viewport"
+          :class="{ 'is-compact-stage': isStackLayout }"
+        >
           <div v-if="showPreviewRulers" class="item-edit__ruler-corner" aria-hidden="true">
             <span class="item-edit__ruler-unit">px</span>
           </div>
@@ -594,7 +848,10 @@
             title="向右拖动创建纵向辅助线"
             @pointerdown="onLeftRulerPointerDown"
           >
-            <div class="item-edit__ruler-track item-edit__ruler-track--v" :style="leftRulerTrackStyle">
+            <div
+              class="item-edit__ruler-track item-edit__ruler-track--v"
+              :style="leftRulerTrackStyle"
+            >
               <span
                 v-for="(mark, idx) in leftRulerMarks"
                 :key="`rl-${idx}`"
@@ -610,9 +867,13 @@
           <div
             ref="stageRef"
             class="item-edit__stage"
-            :class="{ 'is-panning': isPanning, 'is-pinching': isPinching,
-              'is-cropping': editingCrop, 'is-image-selected': editingCrop && cropSelection === 'image',
-              'is-frame-selected': editingCrop && cropSelection === 'frame' }"
+            :class="{
+              'is-panning': isPanning,
+              'is-pinching': isPinching,
+              'is-cropping': editingCrop,
+              'is-image-selected': editingCrop && cropSelection === 'image',
+              'is-frame-selected': editingCrop && cropSelection === 'frame',
+            }"
             @wheel.prevent="onStageWheel"
             @contextmenu.prevent
             @pointerdown.capture="onStagePointerCapture"
@@ -639,7 +900,11 @@
                 :class="{ 'is-transform-anim': transformAnimating }"
                 :style="layerInnerStyle"
               >
-                <canvas ref="canvasRef" class="item-edit__canvas" :aria-label="sourceVersionLabel + '预览'" />
+                <canvas
+                  ref="canvasRef"
+                  class="item-edit__canvas"
+                  :aria-label="sourceVersionLabel + '预览'"
+                />
                 <div
                   v-if="showCropOverlay"
                   class="item-edit__crop"
@@ -660,123 +925,74 @@
         </div>
       </section>
 
-      <section v-else-if="isEditableText" class="item-edit__preview item-edit__preview--markdown">
-        <div class="item-edit__preview-head item-edit__preview-head--media">
-          <div class="item-edit__preview-meta">
-            <span class="item-edit__preview-dim">
-              <span class="item-edit__preview-dim-label">类型</span>
-              <span class="item-edit__preview-dim-value">{{ isMarkdown ? 'Markdown' : 'TXT' }}</span>
-            </span>
-            <span class="item-edit__preview-divider" aria-hidden="true" />
-            <span class="item-edit__preview-dim">
-              <span class="item-edit__preview-dim-label">大小</span>
-              <span class="item-edit__preview-dim-value">{{ previewSizeText }}</span>
-            </span>
-          </div>
-          <div class="item-edit__markdown-actions">
-            <Button
-              v-if="!markdownEditing"
-              type="info"
-              size="small"
-              native-type="button"
-              :disabled="markdownLoading || saving"
-              @click="markdownEditing = true"
-            >
-              编辑
-            </Button>
-            <template v-else>
-              <Button
-                type="info"
-                size="small"
-                native-type="button"
-                :disabled="saving"
-                @click="onMarkdownCancel"
-              >
-                取消
-              </Button>
-              <Button
-                size="small"
-                native-type="button"
-                :disabled="saving || markdownLoading"
-                @click="onMarkdownSave"
-              >
-                保存
-              </Button>
-            </template>
-          </div>
-        </div>
-        <div class="item-edit__markdown-viewport">
-          <div v-if="markdownLoading" class="item-edit__markdown-state">正在加载 Markdown…</div>
-          <div v-else-if="markdownError" class="item-edit__markdown-state item-edit__markdown-state--error">
-            {{ markdownError }}
-          </div>
-          <MarkdownEditor
-            v-if="isMarkdown"
-            v-model="markdownContent"
-            :editing="markdownEditing"
-            height="100%"
+      <section
+        v-else-if="payload"
+        class="item-edit__preview item-edit__preview--file"
+        :inert="busy"
+      >
+        <component
+          v-if="toolId && toolPanel"
+          :is="tools[toolId]"
+          :key="payload.folderKey + '/' + payload.itemId"
+          ref="activeTool"
+          :panel="toolPanel"
+          :payload="payload"
+          :active="activeTab === toolId"
+          @select="selectTool"
+        />
+        <div v-else class="file-preview">
+          <GalleryFilePreview
+            :src="payload.fullSrc"
+            :file-name="previewFileName"
+            :format="payload.format"
+            :media-kind="previewMediaKind"
+            :file-size="payload.fileSize"
           />
-          <pre
-            v-else-if="!markdownEditing"
-            class="item-edit__text-document"
-          >{{ markdownContent }}</pre>
-          <textarea
-            v-else
-            v-model="markdownContent"
-            class="item-edit__text-document-editor"
-            spellcheck="false"
-          />
-        </div>
-      </section>
-
-      <section v-else-if="payload" class="item-edit__preview item-edit__preview--media">
-        <div class="item-edit__preview-head item-edit__preview-head--media">
-          <div class="item-edit__preview-meta">
-            <span class="item-edit__preview-dim">
-              <span class="item-edit__preview-dim-label">类型</span>
-              <span class="item-edit__preview-dim-value">{{ previewKindLabel }}</span>
-            </span>
-            <span class="item-edit__preview-divider" aria-hidden="true" />
-            <span class="item-edit__preview-dim">
-              <span class="item-edit__preview-dim-label">格式</span>
-              <span class="item-edit__preview-dim-value">{{ previewFormatLabel }}</span>
-            </span>
-            <span v-if="previewSizeText !== '—'" class="item-edit__preview-divider" aria-hidden="true" />
-            <span v-if="previewSizeText !== '—'" class="item-edit__preview-dim">
-              <span class="item-edit__preview-dim-label">大小</span>
-              <span class="item-edit__preview-dim-value">{{ previewSizeText }}</span>
-            </span>
-          </div>
-        </div>
-        <div class="item-edit__media-viewport">
-          <div v-if="isVideoPreview" class="item-edit__media-stage item-edit__media-stage--video">
-            <video
-              class="item-edit__media-video"
-              :src="mediaPreviewSrc"
-              :poster="videoPosterSrc || undefined"
-              controls
-              playsinline
-              preload="metadata"
-            />
-          </div>
-          <div v-else class="item-edit__media-stage item-edit__media-stage--file">
-            <GalleryFilePreview
-              compact
-              :src="payload.fullSrc"
-              :file-name="previewFileName"
-              :format="payload.format"
-              :media-kind="payload.mediaKind"
-              :file-size="payload.fileSize"
-            />
+          <div class="tool-actions">
+            <Button type="info" :icon-src="iconDownload" @click="downloadCurrent">下载</Button>
+            <Button @click="pickReplacementFile">替换文件</Button>
           </div>
         </div>
       </section>
     </div>
   </Dialog>
+  <Dialog
+    :open="!!confirmation"
+    :title="confirmCopy.title"
+    width="360px"
+    height="auto"
+    :z-index="zIndex + 100"
+    :fullscreen-on-mobile="false"
+    :confirm-text="confirmCopy.button"
+    :cancel-text="confirmation === 'discard' ? '继续编辑' : '取消'"
+    @close="cancelConfirm"
+    @cancel="cancelConfirm"
+    @confirm="confirmAction"
+  >
+    <p ref="confirmBody" class="edit-confirm">{{ confirmCopy.detail }}</p>
+  </Dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue'
+import './editor/tools.scss'
+import { editError, resourceFormat, resourceTool, type ResourceTool } from './editor/resourceTools'
+import iconFile from '@/assets/icon/File.svg?url'
+import iconUpload from '@/assets/icon/upload.svg?url'
+import iconCopy from '@/assets/icon/copy.svg?url'
+import iconArchive from '@/assets/icon/Compress.svg?url'
+import iconEdit from '@/assets/icon/edit.svg?url'
+import iconVideo from '@/assets/icon/video.svg?url'
+import iconAudio from '@/assets/icon/Audio.svg?url'
 import Dialog from '@/components/shared-ui/Dialog.vue'
 import Input from '@/components/shared-ui/Input.vue'
 import Button from '@/components/shared-ui/Button.vue'
@@ -784,13 +1000,9 @@ import Checkbox from '@/components/shared-ui/Checkbox.vue'
 import Select from '@/components/shared-ui/Select.vue'
 import RangeSlider from '@/components/shared-ui/RangeSlider.vue'
 import DetailsCollapse from '@/components/shared-ui/DetailsCollapse.vue'
-import {
-  patchCategoryItem,
-  patchCategoryItemWithFile,
-  revertCategoryItemEdit,
-} from '@/api/gallery'
+import type { ApiCategoryItem } from '@/api/types'
+import { saveResourceEdit, type ResourceEdit, revertCategoryItemEdit } from '@/api/gallery'
 import GalleryFilePreview from '@/components/gallery/GalleryFilePreview.vue'
-import MarkdownEditor from '@/components/gallery/MarkdownEditor.vue'
 import {
   galleryMediaKindFromUrl,
   galleryExtFromUrl,
@@ -805,7 +1017,6 @@ import {
   buildShortLinkPreview,
   composeLinkName,
   linkNameExtension,
-  linkNameStem,
   resolveEditorOriginalUrl,
   resolveEditorThumbnailUrl,
   resolveLinkStem,
@@ -831,7 +1042,12 @@ import {
   removeCustomExportQualityPreset,
 } from '@/utils/customExportQualityPresets'
 import { buildRulerMarks } from '@/utils/imageRuler'
-import { commonCropRatios, loadCropRatios, parseCropRatio, saveCropRatios } from '@/utils/cropRatioPresets'
+import {
+  commonCropRatios,
+  loadCropRatios,
+  parseCropRatio,
+  saveCropRatios,
+} from '@/utils/cropRatioPresets'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import {
   effectiveFolderAccessPolicy,
@@ -842,6 +1058,10 @@ import {
 import { getGalleryViewGrant } from '@/utils/galleryViewGrant'
 import { linkNameFromResourceUrl } from '@/views/gallery/utils'
 import { useMessageStore } from '@/stores/message'
+import { CHUNK_THRESHOLD } from '@/api/upload'
+import type { UploadFile } from '@/utils/uploadSource'
+import { canPause, useUploadQueue, type ReplacementDraft } from '@/stores/uploadQueue'
+import UploadTaskProgress from './UploadTaskProgress.vue'
 import { useCategoryNavStore } from '@/stores/categoryNav'
 import { GALLERY_TAG_OPTIONS } from '@/stores/gallerySearch'
 import {
@@ -851,6 +1071,7 @@ import {
   exportQualitySummary,
   isExportPresetActive as matchExportQualityPreset,
   useGalleryImageEditor,
+  type SizePreset,
   type WatermarkPreset,
   type ExportQualityPreset,
 } from '@/composables/useGalleryImageEditor'
@@ -878,21 +1099,26 @@ export type GalleryItemEditPayload = {
   mediaKind?: string
 }
 
-type EditTab = 'basic' | 'crop' | 'watermark' | 'export'
-
-type InfoRow = {
-  label: string
-  value: string
-  kind?: 'text' | 'tag' | 'tags'
-  copyable?: boolean
-  copyKind?: 'shareableShortLink'
-  tags?: readonly string[]
+const tools = {
+  media: defineAsyncComponent(() => import('./editor/MediaEditor.vue')),
+  text: defineAsyncComponent(() => import('./editor/TextEditor.vue')),
+  office: defineAsyncComponent(() => import('./editor/OfficeEditor.vue')),
+  pages: defineAsyncComponent(() => import('./editor/PdfEditor.vue')),
+  archive: defineAsyncComponent(() => import('./editor/ArchiveEditor.vue')),
 }
+type EditTab = 'basic' | 'crop' | 'watermark' | 'export' | 'files' | keyof typeof tools
+type InfoRow = { label: string; value: string; copyable?: boolean }
 
 type TransferOption = { label: string; value: string; disabled?: boolean }
 
 const TAB_META: Record<EditTab, { label: string; short: string; icon: string; desc: string }> = {
-  basic: { label: '基本信息', short: '基本', icon: iconInformation, desc: '文件属性与元数据' },
+  basic: { label: '基本信息', short: '基本', icon: iconInformation, desc: '' },
+  files: { label: '文件管理', short: '文件', icon: iconFile, desc: '' },
+  media: { label: '剪辑', short: '剪辑', icon: iconVideo, desc: '' },
+  text: { label: '编辑正文', short: '正文', icon: iconEdit, desc: '' },
+  office: { label: '文档文字', short: '文字', icon: iconEdit, desc: '' },
+  archive: { label: '压缩包内容', short: '目录', icon: iconArchive, desc: '' },
+  pages: { label: '整理页面', short: '页面', icon: iconFile, desc: '' },
   crop: {
     label: '裁切',
     short: '裁切',
@@ -924,10 +1150,17 @@ const transferOptions = computed(() => props.transferOptions ?? [])
 const transferSubmitting = computed(() => props.transferSubmitting === true)
 const emit = defineEmits<{
   close: []
-  saved: []
+  saved: [item: ApiCategoryItem]
   transfer: [targetFolderKey: string]
 }>()
 const messageStore = useMessageStore()
+const uploadQueue = useUploadQueue()
+const replacement = computed(() => props.open && props.payload
+  ? uploadQueue.replacementFor(props.payload) : undefined)
+const replacementTask = computed(() => replacement.value?.task)
+const restoringSource = computed(() => replacementTask.value?.status === 'restoring')
+const canPauseReplacement = computed(() => !!replacementTask.value && canPause(replacementTask.value))
+const replacing = computed(() => canPauseReplacement.value || replacementTask.value?.status === 'saving')
 const categoryNavStore = useCategoryNavStore()
 
 const folderAccessContext = computed(() => {
@@ -999,11 +1232,22 @@ const titleModel = ref('')
 const selectedTags = ref<string[]>([])
 const newTagInput = ref('')
 const transferTargetFolderKey = ref('')
-const markdownContent = ref('')
-const markdownOriginalContent = ref('')
-const markdownLoading = ref(false)
-const markdownError = ref('')
-const markdownEditing = ref(false)
+const activeTool = shallowRef<ResourceTool>()
+const toolPanel = ref<HTMLElement>()
+const dialogRoot = ref<HTMLElement>()
+const confirmBody = ref<HTMLElement>()
+const contentBody = ref<HTMLElement>()
+const exifOpen = ref(false)
+const imageError = ref('')
+const replaceOriginal = ref(false)
+const replacementUrl = ref('')
+const uploadProgress = ref(0)
+const busy = computed(() => saving.value || transferSubmitting.value || replacing.value)
+const saveLabel = computed(() => {
+  if (uploadProgress.value > 0 && uploadProgress.value < 100)
+    return '上传 ' + uploadProgress.value + '%'
+  return uploadProgress.value === 100 ? '处理中…' : '保存中…'
+})
 const customPresets = ref(loadCustomSizePresets())
 const customPresetLabel = ref('')
 const customPresetWidth = ref('')
@@ -1012,12 +1256,32 @@ const cropRatioText = ref('')
 const customRatios = ref(loadCropRatios())
 const ratioPresets = computed(() => [...commonCropRatios, ...customRatios.value])
 const cropRatio = computed(() => parseCropRatio(cropRatioText.value))
-const commonRatioSelected = computed(() => commonCropRatios.some(r => parseCropRatio(r) === cropRatio.value))
-const savedRatioSelected = computed(() => customRatios.value.find(r => parseCropRatio(r) === cropRatio.value))
+const commonRatioSelected = computed(() =>
+  commonCropRatios.some((r) => parseCropRatio(r) === cropRatio.value),
+)
+const savedRatioSelected = computed(() =>
+  customRatios.value.find((r) => parseCropRatio(r) === cropRatio.value),
+)
 const validCropRatio = computed(() => {
   const src = editor.sourcePixels.value
   return src && cropRatio.value >= 1 / src.h && cropRatio.value <= src.w
 })
+function resetCrop() {
+  cropRatioText.value = ''
+  editor.resetCrop()
+  repaint()
+}
+
+function toggleCropLock(locked: boolean) {
+  editor.recordEditHistory()
+  editor.lockCropAspect.value = locked
+}
+
+function applySizePreset(preset: SizePreset) {
+  cropRatioText.value = ''
+  editor.applyPreset(preset)
+}
+
 function selectCropRatio(label: string) {
   cropRatioText.value = label
   if (validCropRatio.value) editor.applyCropAspect(cropRatio.value)
@@ -1026,14 +1290,15 @@ function selectCropRatio(label: string) {
 function isCropRatioActive(label: string) {
   const src = editor.sourcePixels.value
   if (!src || !editor.lockCropAspect.value) return false
-  const actual = crop.value.w * src.w / (crop.value.h * src.h)
+  const actual = (crop.value.w * src.w) / (crop.value.h * src.h)
   return Math.abs(actual / parseCropRatio(label) - 1) < 1e-8
 }
 
 function toggleSavedRatio() {
   if (!validCropRatio.value || commonRatioSelected.value) return
   const existing = savedRatioSelected.value
-  const next = existing ? customRatios.value.filter(r => r !== existing)
+  const next = existing
+    ? customRatios.value.filter((r) => r !== existing)
     : [...customRatios.value, cropRatioText.value.trim().replace(/\s/g, '').replace('：', ':')]
   try {
     saveCropRatios(next)
@@ -1054,6 +1319,7 @@ function cropDimensionText(axis: CropAxis) {
 
 function editCropDimension(axis: CropAxis, text: string) {
   if (editor.setCropDimension(axis, Number(text), !cropSizeEditStarted)) {
+    if (!editor.lockCropAspect.value) cropRatioText.value = ''
     cropSizeEditStarted = true
     cropDraft.value = null
   } else {
@@ -1073,10 +1339,27 @@ const exportEstimateBytes = ref<number | null>(null)
 const exportEstimateLoading = ref(false)
 const exportPreviewUrl = ref('')
 let exportPreviewSession = 0
-let exportRenderRunning = false
-let exportRenderQueued = false
-const replaceFile = ref<File | null>(null)
-const replaceFileName = ref('')
+let exportTimer: number | undefined
+let sharpnessTimer: number | undefined
+let exportBlob: Blob | null = null
+let encoding: Promise<Blob | null> | null = null
+const replaceFile = shallowRef<UploadFile | null>(null)
+const replacementPreview = computed(() => {
+  const task = replacementTask.value
+  return replaceFile.value ?? (task && { name: task.name, size: task.total })
+})
+const pendingSourceLabel = computed(() => {
+  if (restoringSource.value) return '正在恢复本地文件…'
+  if (replacing.value) return '正在保存…'
+  return '请重选原文件以续传'
+})
+const sourceHint = computed(() => {
+  const task = replacementTask.value
+  if (task?.sourceStorage === 'saving') return ' · 正在缓存续传文件'
+  if (task?.sourceStorage === 'memory') return ' · 刷新后需重选文件'
+  if (task?.sourceStorage === 'local') return ' · 本地已缓存'
+  return (replaceFile.value?.size ?? 0) > CHUNK_THRESHOLD ? ' · 支持断点续传' : ''
+})
 const replaceInputRef = ref<HTMLInputElement | null>(null)
 const saving = ref(false)
 const errorText = ref('')
@@ -1085,7 +1368,9 @@ const stageRef = ref<HTMLDivElement | null>(null)
 const showOutputPreview = computed(() => activeTab.value === 'export')
 
 const stackLayoutMq =
-  typeof window !== 'undefined' ? window.matchMedia('(max-width: 960px)') : null
+  typeof window !== 'undefined'
+    ? window.matchMedia('(max-width: 960px) and (min-height: 521px), (max-width: 659px)')
+    : null
 const isStackLayout = ref(stackLayoutMq?.matches ?? false)
 
 function syncStackLayout() {
@@ -1111,74 +1396,51 @@ const watermarkPositionOptions = [
   { label: '自定义位置', value: 'custom' },
 ]
 
-const isImage = computed(() => {
-  const src = props.payload?.fullSrc?.trim() ?? ''
-  return src !== '' && galleryMediaKindFromUrl(src) === 'image'
-})
-
-const isMarkdown = computed(() => {
-  const p = props.payload
-  const format = (p?.format || galleryExtFromUrl(p?.fullSrc ?? '')).trim().toLowerCase()
-  return format === 'md' || format === 'markdown'
-})
-
-const isTextDocument = computed(() => {
-  const p = props.payload
-  const format = (p?.format || galleryExtFromUrl(p?.fullSrc ?? '')).trim().toLowerCase()
-  return format === 'txt'
-})
-
-const isEditableText = computed(() => isMarkdown.value || isTextDocument.value)
-
 const previewMediaKind = computed((): GalleryMediaKind => {
   const p = props.payload
+  const fromSource = galleryMediaKindFromUrl(p?.fullSrc ?? '')
   const declared = p?.mediaKind?.trim().toLowerCase()
   if (
-    declared === 'video' ||
+    declared === 'image' ||
     declared === 'audio' ||
-    declared === 'archive' ||
+    declared === 'video' ||
     declared === 'document' ||
-    declared === 'other'
-  ) {
+    declared === 'archive'
+  )
     return declared
-  }
-  return galleryMediaKindFromUrl(p?.fullSrc ?? '')
+  return fromSource
 })
-
-const isVideoPreview = computed(() => previewMediaKind.value === 'video')
-const supportsThumbnail = computed(() => isImage.value || isVideoPreview.value)
-
-const mediaPreviewSrc = computed(() =>
-  toAbsoluteResourceUrl(props.payload?.fullSrc?.trim() || ''),
-)
-
-const videoPosterSrc = computed(() => {
-  const thumb = props.payload?.thumbSrc?.trim() ?? ''
-  if (thumb && galleryMediaKindFromUrl(thumb) === 'image') {
-    return toAbsoluteResourceUrl(thumb)
-  }
-  return ''
-})
-
+const isImage = computed(() => !!props.payload && previewMediaKind.value === 'image')
+const supportsThumbnail = computed(() => isImage.value || previewMediaKind.value === 'video')
 const previewKindLabel = computed(() => galleryMediaKindLabel(previewMediaKind.value))
-
-const previewFormatLabel = computed(() => {
-  const p = props.payload
-  return (p?.format || galleryExtFromUrl(p?.fullSrc ?? '')).toUpperCase() || '—'
-})
-
+const format = computed(() => (props.payload ? resourceFormat(props.payload) : ''))
+const previewFormatLabel = computed(() => format.value.toUpperCase() || '—')
 const previewSizeText = computed(() => formatFileSize(props.payload?.fileSize))
-
 const previewFileName = computed(() => {
   const p = props.payload
-  return p?.title?.trim() || p?.linkName?.trim() || ''
+  return p?.title?.trim() || p?.linkName?.trim() || linkNameFromResourceUrl(p?.fullSrc ?? '')
 })
-
+const downloadName = computed(() => {
+  const p = props.payload
+  const stem = p ? resolveLinkStem(p) || p.itemId : 'resource'
+  const ext = linkNameExtension(p?.fullSrc ?? '') || linkNameExt.value
+  return composeLinkName(stem, ext)
+})
+const toolId = computed(() => resourceTool(format.value, previewMediaKind.value))
 const visibleTabs = computed(() => {
   const ids: EditTab[] = ['basic']
   if (isImage.value) ids.push('crop', 'watermark', 'export')
-  return ids.map((id) => ({ id, ...TAB_META[id] }))
+  else if (toolId.value) ids.push(toolId.value)
+  ids.push('files')
+  return ids.map((id) => ({
+    id,
+    ...TAB_META[id],
+    icon: id === 'media' && previewMediaKind.value === 'audio' ? iconAudio : TAB_META[id].icon,
+  }))
 })
+function selectTool(active: boolean) {
+  if (!busy.value && toolId.value) activeTab.value = active ? toolId.value : 'basic'
+}
 
 const showCropOverlay = computed(
   () => cropReady.value && isImage.value && activeTab.value === 'crop',
@@ -1208,8 +1470,6 @@ const exportEstimateDisplay = computed(() => {
   return `约 ${formatFileSize(exportEstimateBytes.value)}`
 })
 
-const resourceOrigin = computed(() => window.location.origin)
-
 const originalAbsoluteUrl = computed(() => {
   const p = props.payload
   return toAbsoluteResourceUrl(p?.originalUrl?.trim() || p?.fullSrc?.trim() || '')
@@ -1220,7 +1480,6 @@ const thumbnailAbsoluteUrl = computed(() => {
   if (!p) return ''
   return toAbsoluteResourceUrl(resolveEditorThumbnailUrl(p))
 })
-
 
 const linkNameExt = computed(() => {
   const fromOriginal = linkNameExtension(props.payload?.originalUrl || props.payload?.fullSrc || '')
@@ -1426,47 +1685,52 @@ const activeTabLabel = computed(() => TAB_META[activeTab.value].label)
 const activeTabDesc = computed(() => TAB_META[activeTab.value].desc)
 
 const canRevertEdited = computed(() => Boolean(props.payload?.useEdited))
-const sourceVersionLabel = computed(() => canRevertEdited.value ? '编辑版' : '原图')
-
+const sourceVersionLabel = computed(() => (canRevertEdited.value ? '编辑版' : '原图'))
 
 function normalizedTags(tags: readonly string[] | undefined): string[] {
   return (tags ?? []).map((tag) => tag.trim()).filter(Boolean)
 }
 
-const hasPendingChanges = computed(() => {
-  const payload = props.payload
-  if (!payload) return false
-
-  const originalLinkStem = resolveLinkStem({
-    linkName: payload.linkName,
-    shortUrl: payload.shortUrl,
-  })
-  const originalTags = normalizedTags(payload.tags)
-  const currentTags = normalizedTags(selectedTags.value)
-
-  const hasTextChanges =
-    isEditableText.value && markdownContent.value !== markdownOriginalContent.value
-  const hasMetadataChanges =
-    linkStemModel.value.trim() !== originalLinkStem.trim() ||
-    titleModel.value.trim() !== (payload.title?.trim() ?? '') ||
-    JSON.stringify(currentTags) !== JSON.stringify(originalTags) ||
-    replaceFile.value != null ||
-    (isImage.value && editor.hasEdits())
-
-  // 文本正文只能通过右侧编辑器的“保存”提交，避免左侧按钮误保存或关闭未保存正文。
-  return hasMetadataChanges && !hasTextChanges
+const imageEditNote = computed(() => {
+  if (format.value === 'svg') return '裁切或添加水印会生成位图，矢量原件会保留。'
+  if (format.value === 'gif') return '编辑图片会生成静态版本，原动图会保留。'
+  return ''
 })
-
-/** 基本页需要保存元数据；导出页仅负责导出下载 */
-const showFooterCloseAndSave = computed(
-  () =>
-    activeTab.value !== 'export' ||
-    replaceFile.value != null,
+const defaultEncoding = computed(() =>
+  ['png', 'svg', 'gif', 'ico'].includes(format.value) ? 'png' : 'jpeg',
 )
-
-const showContentFooter = computed(
-  () => showFooterCloseAndSave.value || canRevertEdited.value || replaceFile.value != null,
+const hasContentChanges = computed(() => {
+  if (!isImage.value) return !!activeTool.value?.dirty
+  return (
+    cropReady.value &&
+    (editor.hasEdits() ||
+      exportQualityPercent.value !== 100 ||
+      exportEncoding.value !== defaultEncoding.value)
+  )
+})
+const aliasChanged = computed(
+  () => !!props.payload && linkStemModel.value.trim() !== resolveLinkStem(props.payload).trim(),
 )
+const aliasError = computed(() => {
+  if (!aliasChanged.value) return ''
+  const value = linkStemModel.value.trim()
+  if (!value) return '请输入短链接别名'
+  if (value === '.' || value === '..' || /[\/\\\u0000-\u001f]/.test(value))
+    return '别名不能包含路径或控制字符'
+  return ''
+})
+const hasPendingChanges = computed(() => {
+  const p = props.payload
+  if (!p) return false
+  return (
+    aliasChanged.value ||
+    titleModel.value.trim() !== (p.title?.trim() ?? '') ||
+    JSON.stringify(normalizedTags(selectedTags.value)) !== JSON.stringify(normalizedTags(p.tags)) ||
+    !!newTagInput.value.trim() ||
+    !!replaceFile.value ||
+    hasContentChanges.value
+  )
+})
 
 function formatDate(iso?: string): string {
   const raw = iso?.trim()
@@ -1489,84 +1753,164 @@ const cropSizeRows = computed(() => {
 
 const infoRows = computed((): InfoRow[] => {
   const p = props.payload
-  const fmt = (p?.format || galleryExtFromUrl(p?.fullSrc ?? '')).toUpperCase() || '—'
-  const kind = p?.mediaKind || galleryMediaKindFromUrl(p?.fullSrc ?? '') || '—'
-  const original = originalAbsoluteUrl.value || '—'
-  const thumbnail = thumbnailAbsoluteUrl.value || '—'
   const rows: InfoRow[] = [
-    { label: 'ID', value: p?.itemId || '—' },
-    { label: '分类', value: p?.categoryName?.trim() || p?.folderKey || '—' },
-    { label: '类型', value: kind },
-    { label: '格式', value: fmt, kind: 'tag' },
-    {
-      label: isImage.value ? sourceVersionLabel.value + '大小' : '大小',
-      value: formatFileSize(p?.fileSize),
-      kind: 'tag',
-    },
-  ]
-
-  if (isImage.value && naturalSizeText.value !== '—') {
-    rows.push({ label: sourceVersionLabel.value + '尺寸', value: naturalSizeText.value })
-  }
-  if (isImage.value) {
-    const outputVal =
-      outputSizeText.value ||
-      (cropSizeText.value !== '—' ? cropSizeText.value : '')
-    if (outputVal) {
-      rows.push({ label: '输出尺寸', value: outputVal })
-    }
-  }
-
-  rows.push(
+    { label: '资源 ID', value: p?.itemId || '—', copyable: true },
+    { label: '画廊', value: p?.categoryName?.trim() || p?.folderKey || '—' },
     { label: '上传时间', value: formatDate(p?.uploadedAt) },
     { label: '更新时间', value: formatDate(p?.updatedAt) },
-    { label: '原版链接', value: original, copyable: original !== '—' },
-    {
-      label: '短链接',
-      value:
-        shareableShortLinkPreview.value ||
-        shortLinkPreview.value ||
-        (p?.linkName ? buildShortLinkPreview(linkNameStem(p.linkName)) : '—'),
-      copyable: Boolean(shareableShortLinkPreview.value || shortLinkPreview.value || p?.linkName),
-      copyKind: 'shareableShortLink',
-    },
-  )
-
-  if (supportsThumbnail.value) {
-    rows.splice(rows.length - 1, 0, {
-      label: '缩略图链接',
-      value: thumbnail,
-      copyable: thumbnail !== '—',
-    })
+    { label: '原版链接', value: originalAbsoluteUrl.value, copyable: true },
+  ]
+  if (canRevertEdited.value && p)
+    rows.push({ label: '编辑版链接', value: toAbsoluteResourceUrl(p.fullSrc), copyable: true })
+  if (supportsThumbnail.value && p?.thumbSrc && p.thumbSrc !== p.fullSrc) {
+    rows.push({ label: '缩略图链接', value: thumbnailAbsoluteUrl.value, copyable: true })
   }
-
   return rows
 })
 
 const exifRows = computed(() => {
   const img = editor.sourceImg.value
-  return exifToDisplayRows(exifData.value, img ? { w: img.naturalWidth, h: img.naturalHeight } : undefined)
+  return exifToDisplayRows(
+    exifData.value,
+    img ? { w: img.naturalWidth, h: img.naturalHeight } : undefined,
+  )
 })
 
+type Confirmation = 'discard' | 'transfer' | 'overwrite' | 'revert'
+const confirmation = ref<Confirmation>()
+const confirmCopy = computed(() => {
+  const name = transferOptions.value.find((o) => o.value === transferTargetFolderKey.value)?.label
+  switch (confirmation.value) {
+    case 'transfer':
+      return {
+        title: '转移资源',
+        detail: '转移到「' + name + '」后，将使用目标画廊的访问权限。',
+        button: '确认转移',
+      }
+    case 'overwrite':
+      return {
+        title: '覆盖原文件？',
+        detail: '现有原件和编辑版都将被替换。此操作无法撤回。',
+        button: '确认覆盖',
+      }
+    case 'revert':
+      return {
+        title: '还原原件？',
+        detail: '画廊将重新显示原文件，本次未保存的修改会丢失。',
+        button: '确认还原',
+      }
+    default:
+      if (replacementTask.value?.stale) return {
+        title: '关闭编辑器？',
+        detail: '资源已变更，旧进度已失效。关闭后请从画廊重新打开资源。',
+        button: '确认关闭',
+      }
+      if (replacementTask.value) return {
+        title: '保留上传进度并关闭？',
+        detail: replacementTask.value.draftStorage === 'memory'
+          ? '浏览器无法写入本地存储。文件、进度和草稿仅在本页保留，刷新后会丢失。'
+          : replacementTask.value.sourceStorage === 'local'
+            ? '已保留文件、上传进度和基本资料。在此浏览器重新打开该资源，点击「继续上传」即可。'
+            : replacementTask.value.sourceStorage === 'saving'
+              ? '关闭后会继续缓存文件。缓存完成前刷新页面，可能需要重选文件。'
+              : '进度和基本资料会保留在此浏览器。文件未能缓存，刷新后需重选原文件。',
+        button: '保留进度并关闭',
+      }
+      return { title: '放弃未保存的修改？', detail: '关闭后，本次修改将丢失。', button: '放弃修改' }
+  }
+})
+function ask(kind: Confirmation) {
+  if (busy.value && !(kind === 'discard' && canPauseReplacement.value)) return
+  confirmation.value = kind
+  void nextTick(() =>
+    confirmBody.value
+      ?.closest('[role="dialog"]')
+      ?.querySelector<HTMLButtonElement>('.dialog-actions button')
+      ?.focus({ preventScroll: true }),
+  )
+}
+function cancelConfirm() {
+  confirmation.value = undefined
+  void nextTick(() => dialogRoot.value?.focus({ preventScroll: true }))
+}
+function confirmAction() {
+  const kind = confirmation.value
+  cancelConfirm()
+  if (kind === 'discard') emit('close')
+  if (kind === 'revert') void onRevertEdited()
+  if (kind === 'overwrite') void onSave()
+  if (kind === 'transfer' && !hasPendingChanges.value)
+    emit('transfer', transferTargetFolderKey.value)
+}
 function emitClose() {
-  if (saving.value) return
-  emit('close')
+  if (busy.value && !canPauseReplacement.value) return
+  if (confirmation.value) cancelConfirm()
+  else if (hasPendingChanges.value) ask('discard')
+  else emit('close')
+}
+function onShortcut(e: KeyboardEvent) {
+  if (!props.open || e.isComposing || e.defaultPrevented) return
+  const panel = (confirmation.value ? confirmBody.value : dialogRoot.value)?.closest<HTMLElement>(
+    '[role="dialog"]',
+  )
+  if (!panel) return
+  // The underlying viewer also listens for arrows and Escape on window.
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopPropagation()
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    requestSave()
+    return
+  }
+  const menu = panel.querySelector<HTMLButtonElement>('.ui-select__trigger[aria-expanded="true"]')
+  if (e.key === 'Escape') {
+    e.stopPropagation()
+    e.preventDefault()
+    if (menu) {
+      menu.click()
+      menu.focus({ preventScroll: true })
+    } else emitClose()
+    return
+  }
+  if (e.key !== 'Tab' || menu) return
+  const controls = Array.from(
+    panel.querySelectorAll<HTMLElement>(
+      'a[href],button,input,textarea,select,[contenteditable="true"],[tabindex],audio[controls],video[controls]',
+    ),
+  ).filter(
+    (el) =>
+      !el.matches(':disabled, [tabindex="-1"]') &&
+      !el.closest('[inert]') &&
+      el.getClientRects().length,
+  )
+  const first = controls[0]
+  const last = controls.at(-1)
+  if (!first || !last) return
+  if (
+    !panel.contains(document.activeElement) ||
+    document.activeElement === (e.shiftKey ? first : last)
+  ) {
+    e.preventDefault()
+    ;(e.shiftKey ? last : first).focus()
+  }
 }
 
-function syncLinkStemFromPayload() {
-  linkStemModel.value = resolveLinkStem({
-    linkName: props.payload?.linkName,
-    shortUrl: props.payload?.shortUrl,
-  })
+function currentReplacementDraft(): ReplacementDraft {
+  return {
+    title: titleModel.value,
+    linkStem: linkStemModel.value,
+    tags: [...selectedTags.value],
+    pendingTag: newTagInput.value,
+  }
 }
 
 function resetForm() {
   cropSelection.value = 'image'
-  activeTab.value = 'basic'
-  syncLinkStemFromPayload()
-  titleModel.value = props.payload?.title?.trim() ?? ''
-  selectedTags.value = [...(props.payload?.tags ?? [])]
-  newTagInput.value = ''
+  activeTab.value = replacementTask.value ? 'files' : 'basic'
+  const draft = replacement.value?.draft
+  linkStemModel.value = draft?.linkStem ?? resolveLinkStem(props.payload ?? {})
+  titleModel.value = draft?.title ?? props.payload?.title?.trim() ?? ''
+  selectedTags.value = [...(draft?.tags ?? props.payload?.tags ?? [])]
+  newTagInput.value = draft?.pendingTag ?? ''
   transferTargetFolderKey.value = ''
   customPresets.value = loadCustomSizePresets()
   customPresetLabel.value = ''
@@ -1579,17 +1923,15 @@ function resetForm() {
   customWatermarkLabel.value = ''
   customExportQualityPresets.value = loadCustomExportQualityPresets()
   customExportLabel.value = ''
-  replaceFile.value = null
-  replaceFileName.value = ''
+  clearReplacement()
   errorText.value = ''
   exifData.value = {}
-  markdownContent.value = ''
-  markdownOriginalContent.value = ''
-  markdownLoading.value = false
-  markdownError.value = ''
-  markdownEditing.value = false
+  exifOpen.value = false
+  imageError.value = ''
+  confirmation.value = undefined
   clearRulerGuides()
   editor.resetTransformState()
+  exportEncoding.value = defaultEncoding.value
   clearExportPreview()
 }
 
@@ -1657,7 +1999,8 @@ function resetZoomView() {
 
 function onStagePointerCapture(event: PointerEvent) {
   editor.onStagePointerCaptureDown(event, stageRef.value)
-  if (editingCrop.value && isPinching.value && cropSelection.value === 'frame') cropSelection.value = 'image'
+  if (editingCrop.value && isPinching.value && cropSelection.value === 'frame')
+    cropSelection.value = 'image'
 }
 
 function onStagePointerCaptureMove(event: PointerEvent) {
@@ -1669,7 +2012,8 @@ function onStagePointerCaptureEnd(event: PointerEvent) {
 }
 
 function onStagePointerDown(event: PointerEvent) {
-  if (editingCrop.value) cropSelection.value = editor.isCanvasBackground(event.target) ? 'canvas' : 'image'
+  if (editingCrop.value)
+    cropSelection.value = editor.isCanvasBackground(event.target) ? 'canvas' : 'image'
   editor.onStagePanPointerDown(event)
 }
 
@@ -1703,35 +2047,70 @@ function addNewTag() {
   newTagInput.value = ''
 }
 
-function onTransfer() {
-  const target = transferTargetFolderKey.value.trim()
-  if (!target || transferSubmitting.value) return
-  emit('transfer', target)
-}
-
-function onMarkdownCancel() {
-  markdownContent.value = markdownOriginalContent.value
-  markdownEditing.value = false
-}
-
-async function onMarkdownSave() {
-  await onSave({ includeTextContent: true })
-}
-
+const canOverwriteOriginal = computed(() => {
+  if (!replaceFile.value || !props.payload) return false
+  return galleryExtFromUrl(replaceFile.value.name) === galleryExtFromUrl(originalAbsoluteUrl.value)
+})
 function openReplacePicker() {
+  if (restoringSource.value) return
   replaceInputRef.value?.click()
 }
-
-function onReplaceSelected(event: Event) {
-  const input = event.target
-  if (!(input instanceof HTMLInputElement)) return
-  const file = input.files?.[0] ?? null
-  replaceFile.value = file
-  replaceFileName.value = file?.name ?? ''
-  input.value = ''
-  if (file && galleryMediaKindFromUrl(file.name) === 'image') {
-    void editor.loadSourceImage(URL.createObjectURL(file)).then(() => repaint())
+async function pickReplacementFile() {
+  activeTab.value = 'files'
+  await nextTick()
+  openReplacePicker()
+}
+function cancelReplacement() {
+  const task = replacementTask.value
+  if (task?.status === 'saving') return
+  if (task && props.payload) void uploadQueue.cancel(task.id, props.payload)
+  clearReplacement()
+  errorText.value = ''
+}
+function clearReplacement() {
+  if (replacementUrl.value) URL.revokeObjectURL(replacementUrl.value)
+  replacementUrl.value = ''
+  replaceFile.value = null
+  replaceOriginal.value = false
+}
+function chooseReplacement(file?: UploadFile) {
+  if (!file || hasContentChanges.value || busy.value || restoringSource.value) return
+  if (replacementTask.value && replaceFile.value) return
+  const task = replacementTask.value
+  if (task && (file.name !== task.name || file.size !== task.total)) {
+    errorText.value = '请选择上次替换的文件，或先取消替换'
+    return
   }
+  errorText.value = ''
+  if (!file.size) {
+    errorText.value = '不能使用空文件替换'
+    return
+  }
+  const ext = galleryExtFromUrl(file.name)
+  if (!ext || (ext !== format.value && ext !== galleryExtFromUrl(originalAbsoluteUrl.value))) {
+    errorText.value = '请选择与原件或当前版本相同格式的文件'
+    return
+  }
+  clearReplacement()
+  if (task?.status === 'waiting' && file instanceof File)
+    uploadQueue.reattachReplacement(task.id, file)
+  replaceFile.value = file
+  replaceOriginal.value = replacement.value?.overwrite ?? false
+  const preview = file instanceof File ? file : file.poster
+  if (preview && (isImage.value || ['video', 'audio'].includes(previewMediaKind.value)))
+    replacementUrl.value = URL.createObjectURL(preview)
+}
+function onReplaceSelected(e: Event) {
+  const input = e.target as HTMLInputElement
+  chooseReplacement(input.files?.[0])
+  input.value = ''
+}
+function downloadCurrent() {
+  if (!props.payload) return
+  const a = document.createElement('a')
+  a.href = props.payload.fullSrc
+  a.download = downloadName.value
+  a.click()
 }
 
 function rotateImageCCW() {
@@ -1809,28 +2188,47 @@ function setExportPreview(blob: Blob | null) {
 
 function clearExportPreview() {
   exportPreviewSession++
-  exportRenderQueued = false
+  clearTimeout(exportTimer)
   exportEstimateLoading.value = false
+  exportBlob = null
   setExportPreview(null)
 }
 
-async function refreshExportPreview() {
-  exportRenderQueued = true
-  exportEstimateLoading.value = true
-  if (exportRenderRunning) return
-  exportRenderRunning = true
+// A slider drag can produce dozens of values. Encode the latest one at full
+// resolution, sharing a single render with Download and Apply.
+async function currentExport(session = exportPreviewSession): Promise<Blob | null> {
+  while (encoding) await encoding
+  if (session !== exportPreviewSession) return null
+  if (exportBlob) return exportBlob
+  const task = editor.renderEditedBlob().catch(() => null)
+  encoding = task
   try {
-    // Coalesce slider events while encoding, then render the latest settings.
-    while (exportRenderQueued) {
-      exportRenderQueued = false
-      const session = exportPreviewSession
-      const blob = await editor.renderEditedBlob().catch(() => null)
-      if (session === exportPreviewSession) setExportPreview(blob)
-    }
+    const result = await task
+    if (session !== exportPreviewSession) return null
+    exportBlob = result
+    setExportPreview(result)
+    return result
   } finally {
-    exportRenderRunning = false
-    exportEstimateLoading.value = false
+    encoding = null
+    if (session === exportPreviewSession) exportEstimateLoading.value = false
   }
+}
+
+function refreshExportPreview() {
+  clearTimeout(exportTimer)
+  const session = ++exportPreviewSession
+  exportBlob = null
+  exportEstimateLoading.value = true
+  exportTimer = window.setTimeout(() => {
+    void currentExport(session)
+  }, 100)
+}
+
+async function buildImageFile(filename: string) {
+  if (!showOutputPreview.value) return editor.buildEditedFile(filename)
+  clearTimeout(exportTimer)
+  const blob = await currentExport()
+  return blob ? editor.buildEditedFile(filename, blob) : null
 }
 
 function applyExportQualityPreset(preset: ExportQualityPreset) {
@@ -1873,7 +2271,7 @@ async function onExportDownload() {
   errorText.value = ''
   try {
     const name = fullLinkName() || payload.linkName || 'export.jpg'
-    const file = await editor.buildEditedFile(name)
+    const file = await buildImageFile(name)
     if (!file) throw new Error('无法生成导出文件')
     const url = URL.createObjectURL(file)
     const a = document.createElement('a')
@@ -1908,135 +2306,181 @@ function onOriginalDownload() {
 }
 
 function onStageWheel(event: WheelEvent) {
-  if (editingCrop.value) cropSelection.value = editor.isCanvasBackground(event.target) ? 'canvas' : 'image'
+  if (editingCrop.value)
+    cropSelection.value = editor.isCanvasBackground(event.target) ? 'canvas' : 'image'
   editor.onStageWheel(event, stageRef.value)
 }
 
+let paintFrame = 0
 function repaint() {
-  if (showOutputPreview.value) return
-  editor.paintStage(canvasRef.value, stageRef.value)
-}
-
-async function loadPreview() {
-  const payload = props.payload
-  if (payload && isEditableText.value) {
-    await loadMarkdownPreview(payload)
-    return
-  }
-  if (!payload || !isImage.value) return
-  // fullSrc is the gallery's active full-resolution version, including its cache key.
-  const src = payload.fullSrc.trim()
-  if (!src || src.includes('/thumb/')) {
-    errorText.value = '无法获取当前图片的完整尺寸版本，请刷新后重试'
-    return
-  }
-  const abs = toAbsoluteResourceUrl(src)
-  await editor.loadSourceImage(abs)
-  editor.clearEditHistory()
-  await nextTick()
-  repaint()
-  void readImageExif(abs).then((d) => {
-    exifData.value = d
+  if (showOutputPreview.value || paintFrame) return
+  paintFrame = requestAnimationFrame(() => {
+    paintFrame = 0
+    if (props.open && cropReady.value && !showOutputPreview.value)
+      editor.paintStage(canvasRef.value, stageRef.value)
   })
 }
-
-async function loadMarkdownPreview(payload: GalleryItemEditPayload) {
-  markdownLoading.value = true
-  markdownError.value = ''
+let previewRequest: AbortController | undefined
+async function loadPreview() {
+  previewRequest?.abort()
+  const p = props.payload
+  if (!p || !isImage.value) return
+  const controller = (previewRequest = new AbortController())
+  imageError.value = ''
+  const src = p.fullSrc.trim()
+  if (!src || src.includes('/thumb/')) {
+    imageError.value = '未找到完整图片，请刷新后重试'
+    return
+  }
   try {
-    const url = toAbsoluteResourceUrl(payload.fullSrc.trim())
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(`加载 Markdown 失败（${response.status}）`)
-    const content = await response.text()
-    markdownContent.value = content
-    markdownOriginalContent.value = content
-  } catch (e) {
-    markdownError.value = e instanceof Error ? e.message : '加载 Markdown 失败'
-  } finally {
-    markdownLoading.value = false
+    await editor.loadSourceImage(toAbsoluteResourceUrl(src), controller.signal)
+    if (controller.signal.aborted) return
+    editor.clearEditHistory()
+    await nextTick()
+    repaint()
+  } catch {
+    if (!controller.signal.aborted)
+      imageError.value = '此图片无法在浏览器中打开，可以下载或替换文件'
   }
 }
-
+watch(exifOpen, async (open) => {
+  if (!open || !props.payload || format.value !== 'jpg') return
+  const signal = previewRequest?.signal
+  const data = await readImageExif(toAbsoluteResourceUrl(props.payload.fullSrc), signal)
+  if (!signal?.aborted) exifData.value = data
+})
 async function onRevertEdited() {
   const payload = props.payload
-  if (!payload) return
+  if (!payload || busy.value) return
   saving.value = true
   errorText.value = ''
   try {
-    await revertCategoryItemEdit(payload.folderKey, payload.itemId)
-    emit('saved')
+    const result = await revertCategoryItemEdit(payload)
+    emit('saved', result)
     emit('close')
   } catch (e) {
-    errorText.value = e instanceof Error ? e.message : '恢复失败'
+    errorText.value = editError(e, '还原失败，请重试')
   } finally {
     saving.value = false
   }
 }
+function requestSave() {
+  if (!hasPendingChanges.value || busy.value || activeTool.value?.blocked || confirmation.value)
+    return
+  if (aliasError.value) {
+    activeTab.value = 'basic'
+    return
+  }
+  if (replacementTask.value?.stale) return
+  if (replacementTask.value && !replaceFile.value) {
+    void pickReplacementFile()
+    return
+  }
+  if (replaceFile.value && replaceOriginal.value) ask('overwrite')
+  else void onSave()
+}
 
-async function onSave(options: { includeTextContent?: boolean } = {}) {
+function finishSave(result: ApiCategoryItem) {
+  emit('saved', result)
+  emit('close')
+}
+
+async function onSave() {
   const payload = props.payload
-  if (!payload) return
+  if (!payload || busy.value) return
+  addNewTag()
   saving.value = true
+  uploadProgress.value = 0
   errorText.value = ''
   try {
-    const tags = [...selectedTags.value]
-    const linkName = fullLinkName()
     const fields = {
-      linkName,
+      linkName: aliasChanged.value ? fullLinkName() : undefined,
       title: titleModel.value.trim(),
-      tags: tags.join(','),
+      tags: [...selectedTags.value],
     }
-
+    let edit: ResourceEdit | undefined
     if (replaceFile.value) {
-      await patchCategoryItemWithFile(payload.folderKey, payload.itemId, replaceFile.value, fields, {
-        saveMode: 'replace',
-      })
-    } else if (
-      options.includeTextContent &&
-      isEditableText.value &&
-      markdownContent.value !== markdownOriginalContent.value
-    ) {
-      const filename = fullLinkName() || payload.linkName || (isMarkdown.value ? 'document.md' : 'document.txt')
-      const fileType = isMarkdown.value ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8'
-      const file = new File([markdownContent.value], filename, { type: fileType })
-      await patchCategoryItemWithFile(payload.folderKey, payload.itemId, file, fields, {
-        saveMode: 'replace',
-      })
-    } else if (isImage.value && editor.hasEdits()) {
-      const file = await editor.buildEditedFile(fullLinkName() || payload.linkName || 'edited.jpg')
+      const replace = replaceOriginal.value && canOverwriteOriginal.value
+      activeTab.value = 'files'
+      uploadQueue.saveReplacement(
+        replaceFile.value,
+        { target: payload, saveMode: replace ? 'replace' : 'edit', fields },
+        currentReplacementDraft(),
+        finishSave,
+      )
+      return
+    } else if (isImage.value && hasContentChanges.value) {
+      const file = await buildImageFile(downloadName.value)
       if (!file) throw new Error('无法生成编辑文件')
-      await patchCategoryItemWithFile(payload.folderKey, payload.itemId, file, fields, { saveMode: 'edit' })
-    } else {
-      await patchCategoryItem(payload.folderKey, payload.itemId, {
-        linkName: fields.linkName || undefined,
-        title: fields.title,
-        tags,
-      })
+      edit = { file }
+    } else if (activeTool.value?.dirty) {
+      edit = await activeTool.value.build()
     }
-    emit('saved')
-    emit('close')
+    const result = await saveResourceEdit(payload, fields, edit, (progress) => {
+      uploadProgress.value = progress
+    })
+    finishSave(result)
   } catch (e) {
-    errorText.value = e instanceof Error ? e.message : '保存失败'
+    const fallback =
+      toolId.value === 'media'
+        ? '剪辑失败，请检查视频或音频格式和选段'
+        : toolId.value === 'archive'
+          ? '无法保存压缩包，请检查文件路径和重名项'
+          : '保存失败，请重试'
+    errorText.value = editError(e, fallback)
   } finally {
     saving.value = false
+    uploadProgress.value = 0
   }
 }
-
 watch(
-  () => [props.payload?.linkName, props.payload?.shortUrl] as const,
-  () => {
-    if (!props.open) return
-    syncLinkStemFromPayload()
-  },
-)
-
-watch(
-  () => [props.open, props.payload?.itemId] as const,
-  async ([open]) => {
+  () => [props.open, props.payload?.folderKey, props.payload?.itemId] as const,
+  async ([open], _, onCleanup) => {
+    previewRequest?.abort()
     if (!open || !props.payload) return
+    const target = props.payload
     resetForm()
-    await loadPreview()
+    // Start after hydration so switching resources cannot overwrite a draft
+    // with values from the previous form or with the server's defaults.
+    const stopDraft = watch([titleModel, linkStemModel, selectedTags, newTagInput], () => {
+      const task = replacementTask.value
+      if (task && !task.stale && !replacing.value)
+        uploadQueue.updateReplacementDraft(task.id, currentReplacementDraft())
+    }, { flush: 'sync' })
+    // When a task was restored asynchronously, bind the cached source without
+    // opening a picker or starting a transfer. Overwrites still need confirmation.
+    const stopSource = watch(() => replacement.value?.file, file => {
+      if (file && !replaceFile.value) chooseReplacement(file)
+    }, { immediate: true })
+    onCleanup(() => {
+      stopSource()
+      stopDraft()
+      uploadQueue.detachReplacement(target)
+      clearReplacement()
+    })
+    await nextTick()
+    dialogRoot.value?.focus({ preventScroll: true })
+    if (!replacementTask.value) await loadPreview()
   },
+  { immediate: true },
+)
+watch(() => replacementTask.value?.status, (status, previous) => {
+  if (!props.open || !previous) return
+  if (!status || status === 'waiting') {
+    clearReplacement()
+    if (!status && !cropReady.value) void loadPreview()
+  }
+})
+watch(activeTab, () => {
+  if (contentBody.value) contentBody.value.scrollTop = 0
+})
+watch(
+  stageRef,
+  () => {
+    bindStageResizeObserver()
+    repaint()
+  },
+  { flush: 'post' },
 )
 
 watch(
@@ -2049,6 +2493,15 @@ watch(
     nextTick(() => repaint())
   },
 )
+
+watch([zoom, canvasZoomPercent], () => {
+  if (!cropReady.value || showOutputPreview.value) return
+  clearTimeout(sharpnessTimer)
+  sharpnessTimer = window.setTimeout(repaint, 110)
+})
+watch(crop, () => {
+  if (watermarkText.value.trim()) repaint()
+})
 
 watch(exportQualityPercent, (pct) => {
   if (!props.open || !isImage.value) return
@@ -2116,6 +2569,7 @@ function bindStageResizeObserver() {
 }
 
 onMounted(() => {
+  document.addEventListener('keydown', onShortcut)
   syncStackLayout()
   stackLayoutMq?.addEventListener('change', onStackLayoutChange)
   bindStageResizeObserver()
@@ -2147,6 +2601,13 @@ watch(isStackLayout, () => {
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onShortcut)
+  clearTimeout(sharpnessTimer)
+  previewRequest?.abort()
+  cancelAnimationFrame(paintFrame)
+  clearReplacement()
+  editor.clearStageInteraction()
+  editor.sourceImg.value = null
   clearExportPreview()
   stackLayoutMq?.removeEventListener('change', onStackLayoutChange)
   clearRulerGuides()
@@ -2169,64 +2630,101 @@ $item-edit-crop-accent-soft: rgba(95, 214, 138, 0.45);
 $item-edit-crop-line: rgba(255, 255, 255, 0.94);
 $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
+.edit-heading {
+  margin-right: 44px;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  font-size: 17px;
+  line-height: 1.5;
+  white-space: nowrap;
+  strong {
+    flex: none;
+  }
+  &__name {
+    padding-left: 16px;
+    border-left: 1px solid #ddd;
+    color: #656565;
+    font-size: 13px;
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  &__state {
+    flex: none;
+    background: #f0f0f1;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+}
+.edit-confirm {
+  padding: 0 6px 12px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: #595959;
+}
 .item-edit {
   display: grid;
-  grid-template-columns: 72px minmax(300px, 380px) minmax(0, 1fr);
+  grid-template-columns: 78px clamp(320px, 26vw, 388px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
   min-height: 0;
-  background: $item-edit-surface;
+  min-width: 0;
+  overflow: hidden;
+  outline: none;
+  background: #fff;
+  border-top: 1px solid $item-edit-border;
+  color: $item-edit-text;
+  :focus-visible {
+    outline: 2px solid #767676;
+    outline-offset: 2px;
+  }
 }
 
 .item-edit.is-basic-tab .item-edit__preview-head {
   display: none;
 }
 
-.item-edit.is-basic-tab .item-edit__preview--markdown .item-edit__preview-head {
-  display: flex;
-}
-
 .item-edit__nav-rail {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-right: 8px;
+  gap: 7px;
+  padding: 16px 8px;
+  overflow-y: auto;
   background: #fff;
   border-right: 1px solid $item-edit-border;
 }
-
 .item-edit__nav-btn {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  min-height: 60px;
+  gap: 6px;
   padding: 10px 4px;
   border: none;
-  border-radius: $item-edit-radius;
+  border-radius: 8px;
   background: transparent;
   cursor: pointer;
-  color: $item-edit-muted;
-  transition: background 0.18s ease, color 0.18s ease;
-
-  &:hover {
-    background: $item-edit-surface;
-    color: $item-edit-text;
+  color: #727272;
+  font: inherit;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+  &:hover:not(:disabled) {
+    background: #f4f4f5;
+    color: #222;
   }
-
-  &.is-active {
-    background: $item-edit-surface;
-    color: $item-edit-accent;
-
-    /* &::before {
-      content: '';
-      position: absolute;
-      left: 0;
-      top: 10px;
-      bottom: 10px;
-      width: 2px;
-      border-radius: 1px;
-      background: $item-edit-accent;
-    } */
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  &.is-active,
+  &.is-active:hover:not(:disabled) {
+    background: #eeeef0;
+    color: #111;
   }
 }
 
@@ -2237,7 +2735,9 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   flex-shrink: 0;
   object-fit: contain;
   opacity: 0.55;
-  transition: opacity 0.18s ease, filter 0.18s ease;
+  transition:
+    opacity 0.18s ease,
+    filter 0.18s ease;
 }
 
 .item-edit__nav-btn:hover .item-edit__nav-icon,
@@ -2257,11 +2757,12 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   flex-direction: column;
   min-height: 0;
   background: #fff;
-  /* border-right: 1px solid $item-edit-border; */
+  min-width: 0;
+  overflow: hidden;
 }
 
 .item-edit__content-head {
-  padding: 12px 20px 0;
+  padding: 20px 22px 0;
 }
 
 .item-edit__content-title {
@@ -2282,26 +2783,33 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 14px 20px 12px;
+  padding: 14px 22px 18px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.item-edit__progress {
+  flex: 1 0 100%;
+  --upload-caption-size: 12px;
+  --upload-caption-wrap: normal;
 }
 
 .item-edit__footer {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 20px 30px;
-  border-top: 1px solid #f0f0f0;
-  background: #fff;
-
-}
-
-.item-edit__footer-main {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  margin-left: auto;
+  padding: 14px 20px;
+  border-top: 1px solid #ebebeb;
+  background: #fff;
+  .ui-button:last-child {
+    min-width: 104px;
+  }
+  .item-edit__error {
+    max-height: min(64px, 8dvh);
+  }
 }
 
 .item-edit__section {
@@ -2358,17 +2866,6 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
 .info-row__value-wrap {
   min-width: 0;
-}
-
-.info-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 8px;
-  font-size: 12px;
-  color: #303030;
-  background: #eee;
-  border-radius: 4px;
-  line-height: 1.5;
 }
 
 .info-link {
@@ -2437,26 +2934,140 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   }
 }
 
-.item-edit__copy-chip {
-  display: block;
+.asset-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  align-items: center;
+  color: #666;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-bottom: 24px;
+}
+.asset-format {
+  padding: 3px 8px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font:
+    600 11px/1.5 ui-monospace,
+    monospace;
+  border-radius: 5px;
+  letter-spacing: 0.03em;
+  background: #f0f0f1;
+  color: #161616;
+}
+.alias-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid #ececec;
-  border-radius: $item-edit-radius;
-  background: $item-edit-surface;
-  color: $item-edit-text;
-  font-size: 11px;
-  font-family: ui-monospace, monospace;
   text-align: left;
-  word-break: break-all;
+  font:
+    11px/1.5 ui-monospace,
+    Consolas,
+    monospace;
+  color: #676767;
+  padding: 8px 0 2px;
+  background: transparent;
+  border: none;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-
-  &:hover {
-    background: #ececf0;
-    border-color: #ddd;
+  span {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
+  img {
+    opacity: 0.6;
+  }
+  &:hover {
+    color: #111;
+    img {
+      opacity: 1;
+    }
+  }
+}
+.file-controls {
+  display: grid;
+  gap: 12px;
+  .item-edit__sub-title {
+    margin: 0;
+    font-size: 13px;
+  }
+  &__name {
+    margin: 0;
+    font-size: 12px;
+    color: #656565;
+    overflow-wrap: anywhere;
+  }
+}
+.file-drop {
+  border: 1px dashed #c9c9ca;
+  border-radius: 8px;
+  background: #fafafa;
+  color: #222;
+  cursor: pointer;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 20px 10px;
+  overflow-wrap: anywhere;
+  strong,
+  span {
+    max-width: 100%;
+  }
+  span {
+    font-size: 12px;
+    color: #707070;
+  }
+  &:hover {
+    border-color: #888;
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+.file-preview,
+.image-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  gap: 16px;
+  height: 100%;
+  overflow: auto;
+  font-size: 13px;
+  color: #565656;
+  text-align: center;
+  overflow-wrap: anywhere;
+  .gallery-file-preview {
+    height: auto;
+    max-width: 90%;
+  }
+  .replacement-image,
+  video {
+    min-height: 0;
+    max-width: 100%;
+    max-height: calc(100% - 40px);
+    object-fit: contain;
+  }
+  audio {
+    max-width: 100%;
+  }
+  span {
+    max-width: 100%;
+  }
+}
+.image-loading {
+  position: absolute;
+  z-index: 8;
+  inset: 0;
+  background: #f5f5f6;
 }
 
 .item-edit__layer {
@@ -2494,14 +3105,19 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 }
 
 .tag-picker__chip {
-  padding: 4px 8px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: #eee;
   color: #303030;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
 
   &:hover {
     background: #e5e5e5;
@@ -2515,6 +3131,9 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 }
 
 .tag-picker__add {
+  :deep(.ui-input-wrap) {
+    min-width: 0;
+  }
   display: flex;
   gap: 8px;
   align-items: center;
@@ -2522,8 +3141,9 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
 .item-edit__field {
   display: block;
-  margin-bottom: 12px;
+  margin-bottom: 18px;
 
+  > label,
   > span {
     display: block;
     margin-bottom: 6px;
@@ -2654,6 +3274,12 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
     border-color: #ddd;
     background: #fff;
   }
+
+  &[aria-pressed='true'] {
+    border-color: #171717;
+    box-shadow: inset 0 0 0 1px #171717;
+    background: #fff;
+  }
 }
 
 .item-edit__preset-name {
@@ -2722,7 +3348,9 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   color: $item-edit-text;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
 
   &:hover {
     background: $item-edit-surface;
@@ -2766,13 +3394,6 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   margin-top: 8px;
 }
 
-.item-edit__replace {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .item-edit__transfer-row {
   display: flex;
   align-items: center;
@@ -2784,24 +3405,17 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   }
 }
 
-.item-edit__replace-name {
-  flex: 1;
-  min-width: 100px;
-  padding: 10px 12px;
-  border: 1px solid #ececec;
-  border-radius: $item-edit-radius;
-  background: $item-edit-surface;
-  font-size: 12px;
-  color: #666;
-  word-break: break-all;
-}
-
 .item-edit__file-input {
   display: none;
 }
 
-.item-edit__error {
-  margin-top: 10px;
+.item-edit__error,
+.edit-validation {
+  flex: 1 0 100%;
+  max-height: 64px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 0;
   padding: 8px 10px;
   border-radius: $item-edit-radius;
   background: #fef3f2;
@@ -2810,119 +3424,14 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 }
 
 .item-edit__preview {
+  position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  background: #323232;
-
-  &--media {
-    background: $item-edit-surface;
-  }
-}
-
-.item-edit__preview-head--media {
-  background: #fff;
-}
-
-.item-edit__preview--markdown {
-  background: #fff;
-}
-
-.item-edit__preview--markdown .item-edit__preview-head--media {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.item-edit__markdown-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.item-edit__markdown-viewport {
-  flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #fff;
-}
-
-.item-edit__markdown-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  padding: 24px;
-  color: $item-edit-muted;
-  font-size: 13px;
-  text-align: center;
-}
-
-.item-edit__markdown-state--error {
-  color: #b42318;
-}
-
-.item-edit__text-document,
-.item-edit__text-document-editor {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  margin: 0;
-  padding: 32px 42px 56px;
-  overflow: auto;
-  border: 0;
-  outline: 0;
-  background: #fff;
-  color: #252525;
-  font: 14px/1.75 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.item-edit__text-document-editor {
-  resize: none;
-}
-
-.item-edit__media-viewport {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* padding: 16px; */
-  background: $item-edit-surface;
-}
-
-.item-edit__media-stage {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.item-edit__media-stage--video {
-  position: relative;
-  max-width: 100%;
-  max-height: 100%;
-  background: #323232;
-  /* border-radius: $item-edit-radius; */
-  overflow: hidden;
-}
-
-.item-edit__media-video {
-  display: block;
-  width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  background: #323232;
-}
-
-.item-edit__media-stage--file {
-  max-width: 360px;
+  background: #f4f4f5;
+  border-left: 1px solid #ededee;
 }
 
 .item-edit__output-stage {
@@ -3129,7 +3638,7 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   grid-column: 2;
   grid-row: 2;
   position: relative;
-  min-height: 280px;
+  min-height: 0;
   overflow: hidden;
   touch-action: none;
   background-color: #ececef;
@@ -3229,7 +3738,9 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   border-radius: 0;
   background: transparent;
   cursor: pointer;
-  transition: background 0.15s ease, opacity 0.15s ease;
+  transition:
+    background 0.15s ease,
+    opacity 0.15s ease;
 
   &:not(:last-child) {
     border-right: 1px solid $item-edit-border;
@@ -3259,8 +3770,12 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   display: flex;
   align-items: center;
   gap: 6px;
-  .ui-range-slider { width: clamp(60px, 15vw, 120px); }
-  button { cursor: pointer; }
+  .ui-range-slider {
+    width: clamp(60px, 15vw, 120px);
+  }
+  button {
+    cursor: pointer;
+  }
 }
 
 .item-edit__zoom-badge {
@@ -3312,9 +3827,15 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
 .item-edit__stage.is-cropping {
   cursor: grab;
-  &.is-panning { cursor: grabbing; }
-  &.is-image-selected .item-edit__canvas { outline: 1px solid #fff; }
-  &:not(.is-frame-selected) .item-edit__crop-grid { opacity: 0; }
+  &.is-panning {
+    cursor: grabbing;
+  }
+  &.is-image-selected .item-edit__canvas {
+    outline: 1px solid #fff;
+  }
+  &:not(.is-frame-selected) .item-edit__crop-grid {
+    opacity: 0;
+  }
 }
 
 .is-frame-selected .item-edit__crop-frame {
@@ -3334,10 +3855,34 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   pointer-events: none;
   opacity: 0.38;
   background-image:
-    linear-gradient(to right, transparent calc(33.333% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.333% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px)),
-    linear-gradient(to right, transparent calc(66.666% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.666% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.666% + 0.5px), transparent calc(66.666% + 0.5px)),
-    linear-gradient(to bottom, transparent calc(33.333% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.333% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px)),
-    linear-gradient(to bottom, transparent calc(66.666% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.666% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.666% + 0.5px), transparent calc(66.666% + 0.5px));
+    linear-gradient(
+      to right,
+      transparent calc(33.333% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(33.333% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(33.333% + 0.5px),
+      transparent calc(33.333% + 0.5px)
+    ),
+    linear-gradient(
+      to right,
+      transparent calc(66.666% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(66.666% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(66.666% + 0.5px),
+      transparent calc(66.666% + 0.5px)
+    ),
+    linear-gradient(
+      to bottom,
+      transparent calc(33.333% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(33.333% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(33.333% + 0.5px),
+      transparent calc(33.333% + 0.5px)
+    ),
+    linear-gradient(
+      to bottom,
+      transparent calc(66.666% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(66.666% - 0.5px),
+      rgba(255, 255, 255, 0.28) calc(66.666% + 0.5px),
+      transparent calc(66.666% + 0.5px)
+    );
 }
 
 .item-edit__crop-frame {
@@ -3362,7 +3907,9 @@ $crop-corner-hit: 22px;
 %crop-handle-line {
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.45);
-  transition: background 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    background 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 %crop-handle-line-hover {
@@ -3459,162 +4006,181 @@ $crop-corner-hit: 22px;
   }
 }
 
-// 窄屏堆叠布局（与 is-stack-layout / max-width: 960px 同步）
+// Mobile keeps the preview, navigation, scrolling tools and footer in separate tracks.
 .item-edit.is-stack-layout {
-  grid-template-columns: 60px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 0.9fr) minmax(0, 1fr);
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-
-  // &:not(.is-crop-tab) {
-  //   grid-template-rows: minmax(140px, 0.82fr) minmax(0, 1fr);
-  // }
-
-  // &.is-basic-tab {
-  //   grid-template-rows: minmax(96px, 0.58fr) minmax(0, 1fr);
-  // }
-
-  .item-edit__preview {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    grid-column: 1 / -1;
-    grid-row: 1;
-    height: 100%;
-    min-height: 0;
-    max-height: none;
-    overflow: hidden;
-    isolation: isolate;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 0.94fr) auto minmax(0, 1fr);
+  &.is-document-tab {
+    grid-template-rows: minmax(0, 1.6fr) auto minmax(0, 1fr);
   }
-
-  // 尺寸信息改在下方裁切面板展示，预览区只保留浮动工具条
+  .item-edit__preview {
+    grid-row: 1;
+    border-left: none;
+  }
   .item-edit__preview-meta {
     display: none;
   }
-
   .item-edit__preview-head {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 6;
-    flex-direction: row;
-    align-items: center;
+    order: 1;
+    min-height: 0;
     justify-content: flex-end;
-    gap: 8px;
-    margin: 0;
-    padding: 6px 10px;
-    min-height: 0;
-    background: rgba(255, 255, 255, 0.94);
-    border-top: 1px solid $item-edit-border;
-    border-bottom: none;
-    backdrop-filter: blur(8px);
+    padding: 6px 12px;
+    border: none;
   }
-
   .item-edit__preview-toolbar {
-    margin-left: 0;
-    flex-wrap: nowrap;
     gap: 8px;
-  }
-
-  .item-edit__preview--media .item-edit__preview-head {
-    display: none;
-  }
-
-  .item-edit__viewport,
-  .item-edit__media-viewport {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-    touch-action: none;
-  }
-
-  .item-edit__viewport.is-compact-stage {
-    display: block;
-
-    .item-edit__stage {
-      width: 100%;
-      height: 100%;
-      min-height: 0;
+    max-width: 100%;
+    flex-shrink: 1;
+    .item-edit__history {
+      flex: none;
+    }
+    .item-edit__canvas-zoom {
+      min-width: 0;
+      .ui-range-slider {
+        width: clamp(60px, 23vw, 136px);
+      }
     }
   }
-
-  .item-edit__stage {
-    min-height: 0;
+  .item-edit__viewport.is-compact-stage {
+    display: block;
+    .item-edit__stage {
+      height: 100%;
+    }
   }
-
   .item-edit__nav-rail {
     grid-row: 2;
-    grid-column: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 10px 6px;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: center;
+    border: solid #e9e9ea;
+    border-width: 1px 0;
+    padding: 6px 8px;
+    gap: 4px;
+    overflow: auto;
+    .item-edit__nav-btn {
+      flex: 1 1 0;
+      flex-direction: row;
+      gap: 5px;
+      max-width: 160px;
+      min-width: 0;
+      min-height: 38px;
+      padding: 4px 1px;
+    }
+    .item-edit__nav-icon {
+      width: 16px;
+      height: 16px;
+    }
+    .item-edit__nav-text {
+      font-size: 12px;
+      white-space: nowrap;
+    }
   }
-
   .item-edit__content {
-    grid-row: 2;
-    grid-column: 2;
-    min-height: 0;
-    overflow: hidden;
+    grid-row: 3;
   }
-
   .item-edit__content-head {
-    padding: 12px 16px 0;
-  }
-
-  .item-edit__content-desc {
     display: none;
   }
-
   .item-edit__content-body {
-    padding: 10px 16px 8px;
+    padding: 16px;
   }
-
+  .item-edit__hint + .item-edit__field {
+    margin-top: 14px;
+  }
   .item-edit__footer {
-    flex-wrap: wrap;
-    padding: 10px 16px 12px;
-    box-shadow: 0 -6px 16px rgba(0, 0, 0, 0.05);
+    padding: 10px 16px;
   }
-
-  .item-edit__media-stage--file {
-    max-width: 100%;
-    width: 100%;
-    height: 100%;
+  .item-edit__footer .ui-button {
+    min-height: 40px;
   }
-
-  .item-edit__media-video {
-    width: auto;
-    max-width: 100%;
-    height: auto;
-    max-height: 100%;
+  .asset-summary {
+    margin-bottom: 16px;
+  }
+  .item-edit__field {
+    margin-bottom: 14px;
+  }
+  .item-edit__sub-title,
+  .item-edit__field > span {
+    font-size: 13px;
+  }
+  :deep(input:not([type='checkbox'], [type='range'])),
+  :deep(textarea) {
+    font-size: 16px;
+  }
+  .file-preview {
+    padding: 8px;
+    gap: 8px;
+  }
+  .file-preview .gallery-file-preview {
+    min-height: 0;
+    overflow: auto;
+    padding: 8px;
+  }
+  .file-preview :deep(.gallery-file-preview__icon-wrap) {
+    width: 60px;
+    height: 60px;
+  }
+  .file-preview :deep(.gallery-file-preview__line) {
+    display: none;
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 540px) {
+  .edit-heading {
+    margin-right: 38px;
+    gap: 10px;
+    font-size: 16px;
+  }
+  .edit-heading__name {
+    padding-left: 10px;
+    font-size: 12px;
+  }
+  .edit-heading__state {
+    padding: 2px 5px;
+  }
+  .item-edit.is-stack-layout .item-edit__nav-rail .item-edit__nav-btn {
+    flex-direction: column;
+    min-height: 44px;
+    gap: 4px;
+  }
+}
+@media (max-height: 520px) {
+  .item-edit:not(.is-stack-layout) {
+    grid-template-columns: 58px minmax(240px, 38vw) minmax(0, 1fr);
+    .item-edit__nav-rail {
+      padding: 8px 4px;
+    }
+    .item-edit__nav-btn {
+      padding: 6px 2px;
+      min-height: 48px;
+    }
+    .item-edit__preview-meta,
+    .item-edit__content-head {
+      display: none;
+    }
+    .item-edit__content-body {
+      padding: 12px;
+    }
+    .item-edit__footer,
+    .item-edit__preview-head {
+      padding: 6px 10px;
+      gap: 6px;
+    }
+    .item-edit__preview-toolbar {
+      gap: 6px;
+    }
+    .item-edit__canvas-zoom .ui-range-slider {
+      width: 68px;
+    }
+  }
   .item-edit.is-stack-layout {
-    grid-template-columns: 52px minmax(0, 1fr);
-
-    // &:not(.is-crop-tab) {
-    //   grid-template-rows: minmax(130px, 0.78fr) minmax(0, 1fr);
-    // }
-
-    // &.is-basic-tab {
-    //   grid-template-rows: minmax(88px, 0.5fr) minmax(0, 1fr);
-    // }
-  }
-}
-
-:deep(.dialog-header) {
-  @media (max-width: 640px) {
-    padding: 16px 20px 0;
-  }
-}
-
-:deep(.dialog-title) {
-  @media (max-width: 640px) {
-    font-size: 17px;
-    line-height: 28px;
+    grid-template-rows: minmax(0, 0.7fr) auto minmax(0, 1fr);
+    .item-edit__nav-rail {
+      padding: 3px 6px;
+    }
+    .item-edit__footer {
+      padding: 5px 10px;
+    }
   }
 }
 </style>
