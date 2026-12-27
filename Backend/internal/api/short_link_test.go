@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,7 +27,7 @@ func TestShortLinkAliasRoundTrip(t *testing.T) {
 	}
 	for file, body := range map[string]string{
 		filepath.Join(dir, "categories.json"):          `{"categories":[{"id":1,"name":"Main","subcategories":[{"id":2,"name":"Docs","folderKey":"docs","public":true}]}]}`,
-		filepath.Join(folder, "items.json"):            `{"items":[{"id":"1","filename":"original/file.docx","linkName":"file.docx"},{"id":"2","filename":"original/old.pdf","linkName":"old.pdf"}]}`,
+		filepath.Join(folder, "items.json"):            `{"items":[{"id":"1","filename":"original/file.docx","linkName":"file.docx","title":"保留标题","tags":["旧标签"]},{"id":"2","filename":"original/old.pdf","linkName":"old.pdf"}]}`,
 		filepath.Join(folder, "original", "file.docx"): "sample",
 	} {
 		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
@@ -63,6 +65,31 @@ func TestShortLinkAliasRoundTrip(t *testing.T) {
 	}
 	open("/resource/file")
 	open("/resource/file.docx")
+	t.Run("share dialog preserves metadata", func(t *testing.T) {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		if err := form.WriteField("expectedUpdatedAt", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.WriteField("linkName", "分享_2026.v2.docx"); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPatch, "/api/category/docs/items/1", &body)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		req.AddCookie(login.Result().Cookies()[0])
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var item model.ItemDTO
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &item) != nil {
+			t.Fatalf("rename: %d %s", rec.Code, rec.Body.String())
+		}
+		if item.Title != "保留标题" || len(item.Tags) != 1 || item.Tags[0] != "旧标签" || item.ShortURL != "/resource/"+url.PathEscape("分享_2026.v2") {
+			t.Fatalf("unexpected metadata after rename: %+v", item)
+		}
+	})
 	for _, alias := range []string{"release_v2.1.final", "download.tar.gz", "draft.docx", "资料_01#A", ".note", "v1..v2"} {
 		rec := patch(alias + ".docx")
 		var item model.ItemDTO

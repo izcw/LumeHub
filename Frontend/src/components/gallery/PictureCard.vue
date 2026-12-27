@@ -138,6 +138,7 @@
               @delete="emit('delete')"
               @edit="emit('edit')"
               @download="emit('download')"
+              @share="emit('share')"
               @copy-link="emit('copy-link')"
               @pin-change="deleteConfirmOpen = $event"
             />
@@ -188,6 +189,7 @@ const emit = defineEmits<{
   edit: []
   transfer: []
   download: []
+  'share': []
   'copy-link': []
   view: []
 }>()
@@ -1220,6 +1222,26 @@ $glass-reveal-duration: 3s;
   .date-tag--hidden-by-toolbar {
     opacity: 1;
     visibility: visible;
+  }
+}
+
+@container (max-width: 248px) {
+  .card-footer :deep(.card-meta-stack) { display: none; }
+}
+
+@container (max-width: 198px) {
+  .card-footer :deep(.card-toolbar) {
+    padding-inline: 5px;
+    max-width: calc(100% - 4px);
+  }
+  .card-footer :deep(.card-toolbar-actions) {
+    flex-wrap: wrap;
+    justify-content: center;
+    flex-shrink: 1;
+    gap: 0;
+  }
+  .card-footer :deep(.card-action) {
+    width: clamp(18px, 15cqw, 26px);
   }
 }
 

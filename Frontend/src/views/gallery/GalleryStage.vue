@@ -23,6 +23,7 @@
       @edit="$emit('edit', $event)"
       @view="$emit('view', $event)"
       @download="$emit('download', $event)"
+      @share="$emit('share', $event)"
       @copy-link="$emit('copy-link', $event)"
       @aspect-hw="(id, hw) => $emit('aspect-hw', id, hw)"
     />
@@ -44,6 +45,7 @@
       @edit="$emit('edit', $event)"
       @view="$emit('view', $event)"
       @download="$emit('download', $event)"
+      @share="$emit('share', $event)"
       @copy-link="$emit('copy-link', $event)"
       @aspect-hw="(id, hw) => $emit('aspect-hw', id, hw)"
     />
@@ -60,6 +62,7 @@
       @edit="$emit('edit', $event)"
       @view="$emit('view', $event)"
       @download="$emit('download', $event)"
+      @share="$emit('share', $event)"
       @copy-link="$emit('copy-link', $event)"
       @aspect-hw="(id, hw) => $emit('aspect-hw', id, hw)"
     />
@@ -141,6 +144,7 @@ const emit = defineEmits<{
   edit: [item: GalleryDisplayItem]
   view: [item: GalleryDisplayItem]
   download: [item: GalleryDisplayItem]
+  'share': [item: GalleryDisplayItem]
   'copy-link': [item: GalleryDisplayItem]
   'aspect-hw': [itemId: string, hw: number]
   'update:displayList': [items: GalleryDisplayItem[]]

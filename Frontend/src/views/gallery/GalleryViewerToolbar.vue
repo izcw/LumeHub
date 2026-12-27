@@ -16,6 +16,7 @@
     @transfer="emit('transfer')"
     @edit="emit('edit')"
     @download="emit('download')"
+    @share="emit('share')"
     @copy-link="emit('copy-link')"
     @pin-change="emit('pin-change', $event)"
   />
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   transfer: []
   edit: []
   download: []
+  'share': []
   'copy-link': []
   'pin-change': [pinned: boolean]
 }>()

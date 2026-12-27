@@ -35,6 +35,7 @@
       @edit="$emit('edit', item)"
       @view="$emit('view', item)"
       @download="$emit('download', item)"
+      @share="$emit('share', item)"
       @copy-link="$emit('copy-link', item)"
       @aspect-hw="(hw) => $emit('aspect-hw', item.id, hw)"
     />
@@ -75,6 +76,7 @@ defineEmits<{
   (e: 'edit', item: GalleryDisplayItem): void
   (e: 'view', item: GalleryDisplayItem): void
   (e: 'download', item: GalleryDisplayItem): void
+  (e: 'share', item: GalleryDisplayItem): void
   (e: 'copy-link', item: GalleryDisplayItem): void
   (e: 'aspect-hw', itemId: string, hw: number): void
 }>()

@@ -13,31 +13,28 @@
       @wheel.prevent="onViewerWheel"
       @touchstart.passive="onViewerTouchStart"
     >
-      <!-- 左右切换：单轨道双视窗，只动画 translateX -->
-      <div v-show="slideMode || slideActive" class="viewer-slide">
+      <!-- 三个位置按资源标识复用。切换时移动同一张图，避免在新图解码前显示上一张。 -->
+      <div
+        v-show="slideMode || slideActive"
+        class="viewer-slide"
+        :class="{ 'is-live': currentLiveVideoUrl }"
+        @click="onViewerStageClick"
+      >
         <div ref="slideTrackRef" class="viewer-slide__track" :style="slideTrackStyle">
-          <div class="viewer-slide__cell">
+          <div
+            v-for="(cell, index) in slideCells"
+            :key="cell?.key ?? index"
+            class="viewer-slide__cell"
+          >
             <img
-              v-if="slideLeftSrc"
+              v-if="cell"
               class="viewer-slide__img"
-              :src="imageSource(slideLeftSrc)"
-              decoding="sync"
+              :src="imageSource(cell.key) || cell.thumbnail"
+              decoding="async"
               loading="eager"
               draggable="false"
               alt=""
-              @load="onSlideImgLoad"
-            />
-          </div>
-          <div class="viewer-slide__cell">
-            <img
-              v-if="slideRightSrc"
-              class="viewer-slide__img"
-              :src="imageSource(slideRightSrc)"
-              decoding="sync"
-              loading="eager"
-              draggable="false"
-              alt=""
-              @load="onSlideImgLoad"
+              @load="onSlideImgLoad($event, cell.key)"
             />
           </div>
         </div>
@@ -49,7 +46,7 @@
         class="viewer-fly"
         @click="onViewerStageClick"
       >
-        <div ref="flyFrameRef" class="viewer-fly__frame" :style="flyFrameStyle">
+        <div class="viewer-fly__frame" :style="flyFrameStyle">
           <video
             v-if="currentLiveVideoUrl"
             v-show="livePlaying"
@@ -63,10 +60,11 @@
             @click.stop
           />
           <img
+            :key="currentImage"
             ref="imgRef"
             class="viewer-fly__img"
             :class="{ 'is-live-hidden': livePlaying }"
-            :src="imageSource(flyDisplaySrc)"
+            :src="imageSource(currentImage)"
             decoding="async"
             fetchpriority="high"
             loading="eager"
@@ -102,18 +100,17 @@
       </Transition>
 
       <div
-        v-if="loading"
+        v-if="showProgress"
+        :key="currentImage"
         class="viewer-image-progress"
         role="progressbar"
         aria-label="原图加载进度"
         aria-valuemin="0"
         aria-valuemax="100"
-        :aria-valuenow="progress == null ? undefined : Math.floor(progress * 100)"
+        :aria-valuenow="progress"
       >
-        <span
-          :class="{ 'is-indeterminate': progress == null }"
-          :style="progress == null ? undefined : { transform: 'scaleX(' + progress + ')' }"
-        />
+        <span :style="{ transform: 'scaleX(' + progress / 100 + ')' }" />
+        <small aria-hidden="true">{{ progress }}%</small>
       </div>
       <div v-else-if="failed" class="viewer-image-error" role="status">
         原图加载失败
@@ -124,7 +121,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted, onMounted, nextTick } from 'vue'
+import { ref, shallowRef, computed, watch, onUnmounted, onMounted, nextTick } from 'vue'
 import type { CSSProperties } from 'vue'
 import iconLive from '@/assets/icon/live.svg?url'
 import ViewerChrome from './shared/ViewerChrome.vue'
@@ -132,10 +129,14 @@ import { useOriginalImage } from './shared/useOriginalImage'
 import { useViewerEdgeNav } from './shared/useViewerEdgeNav'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
+// Only the selected image loader may fetch an original. The key is never bound as an image URL.
+type Slide = { key: string; thumbnail?: string }
+
 const props = defineProps<{
   visible: boolean
   images: string[]
   previewSrc?: string
+  fileSize?: number
   liveVideoUrls?: (string | undefined)[]
   itemIds?: string[]
   initialIndex?: number
@@ -150,10 +151,8 @@ const props = defineProps<{
   skipExitAnimation?: boolean
   /** 工具栏交互中（如删除确认）时保持底部工具栏可见 */
   toolbarPinned?: boolean
-  /** 画廊排序中的上一张预览（单图数组时用于滑动 peek） */
-  adjacentPrevSrc?: string
-  /** 画廊排序中的下一张预览（单图数组时用于滑动 peek） */
-  adjacentNextSrc?: string
+  adjacentPrev?: Slide
+  adjacentNext?: Slide
 }>()
 
 const emit = defineEmits<{
@@ -170,22 +169,18 @@ const maskVisible = ref(false)
 const chromeVisible = ref(false)
 const currentIndex = ref(0)
 const original = useOriginalImage()
-const { loading, progress, failed } = original
+const { showProgress, progress, failed } = original
 const imgRef = ref<HTMLImageElement | null>(null)
 const liveVideoRef = ref<HTMLVideoElement | null>(null)
 const livePlaying = ref(false)
-const flyFrameRef = ref<HTMLElement | null>(null)
 const slideTrackRef = ref<HTMLElement | null>(null)
 
-/** 幻灯：轨道上有两张图；slideMode 为 true 时常驻 slide 层显示，不再切回 fly */
+/** 轨道依次容纳上一张、当前图和下一张，进入与退出动画使用独立图层。 */
 const slideActive = ref(false)
 const slideMode = ref(false)
-const slideLeftSrc = ref('')
-const slideRightSrc = ref('')
+const slideCells = shallowRef<(Slide | undefined)[]>([])
 const slideTrackOffset = ref(0)
 const slideTrackTransition = ref('none')
-/** slide 动画期间锁定 fly 层显示的旧图，避免 props 更新抢先闪新图 */
-const flyDisplaySrcOverride = ref<string | null>(null)
 let savedFromRect: DOMRect | null = null
 /** 当前「居中 contain」几何，用于关闭 FLIP 与 resize */
 let frameRect: { top: number; left: number; width: number; height: number } | null = null
@@ -203,7 +198,6 @@ let touchStartX = 0
 let touchStartY = 0
 let wheelDeltaAccum = 0
 let touchDragging = false
-let touchDragMode: 'next' | 'prev' | null = null
 let touchAxisLocked: 'x' | 'y' | null = null
 let activeTouchId: number | null = null
 let touchMoveRaf = 0
@@ -288,13 +282,19 @@ function rememberNaturalSize(src: string, w: number, h: number) {
 }
 
 function imageSource(key: string) {
-  const frame = original.frames.get(key)
-  if (frame) return frame.src || undefined
-  // A touch peek is thumbnail-only. Other keys may be stale original URLs.
-  if (key && (key === props.adjacentPrevSrc || key === props.adjacentNextSrc || key === props.previewSrc)) {
-    return key
-  }
-  return undefined
+  return original.frames.get(key)?.src || undefined
+}
+
+function centerSlides(key: string) {
+  const prev = props.adjacentPrev
+  const next = props.adjacentNext
+  slideCells.value = [
+    prev && prev.key !== key ? prev : undefined,
+    { key },
+    next && next.key !== key && next.key !== prev?.key ? next : undefined,
+  ]
+  slideTrackTransition.value = 'none'
+  slideTrackOffset.value = 0
 }
 
 function viewerSrcMatches(candidate: string, key: string) {
@@ -337,101 +337,44 @@ function rectFromImageEl(
   return rectForSrc(src, el)
 }
 
-function findSlideImgForSrc(targetSrc: string): HTMLImageElement | null {
-  const imgs = slideTrackRef.value?.querySelectorAll('.viewer-slide__img')
-  if (!imgs) return null
-  for (let i = 0; i < imgs.length; i++) {
-    const img = imgs.item(i) as HTMLImageElement | null
-    if (!img) continue
-    if (img.naturalWidth > 0 && viewerSrcMatches(img.currentSrc || img.src, targetSrc)) {
-      return img
-    }
-  }
-  return null
-}
-
-function applyFlyFrameFromSlideImg(img: HTMLImageElement) {
-  const rect = img.getBoundingClientRect()
-  const renderedSrc = img.currentSrc || img.src
-  frameRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
-  if (img.naturalWidth > 0) {
-    for (const s of [slideLeftSrc.value, slideRightSrc.value, currentImage.value]) {
-      if (s && viewerSrcMatches(renderedSrc, s)) {
-        rememberNaturalSize(s, img.naturalWidth, img.naturalHeight)
-        break
-      }
-    }
-  }
-  flyFrameStyle.value = {
-    position: 'fixed',
-    left: `${rect.left}px`,
-    top: `${rect.top}px`,
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: 'translate3d(0,0,0)',
-    transformOrigin: 'top left',
-    transition: 'none',
-    opacity: 1,
-    willChange: 'auto',
-  }
-}
-
 async function activateSlideDisplayMode() {
   if (!props.visible || switching || touchDragging) return
   const gen = viewerGeneration
   const src = props.images[currentIndex.value] ?? ''
-  slideLeftSrc.value = src
-  slideRightSrc.value = src
-  slideTrackOffset.value = 0
-  slideTrackTransition.value = 'none'
+  centerSlides(src)
   slideActive.value = true
-  flyDisplaySrcOverride.value = null
-  await nextTick()
-  await waitSlideImgPaintReady(src, 'left')
+  await waitSlideImgPaintReady(src, 1)
   if (gen === viewerGeneration && props.visible && !switching) slideMode.value = true
 }
 
-async function syncFlyFromSlideForExit() {
+function showFlyFromSlide() {
   const src = currentImage.value
-  const slideImg = findSlideImgForSrc(src)
+  const index = slideCells.value.findIndex(cell => cell?.key === src)
+  const img = slideTrackRef.value?.children.item(index)?.querySelector('img')
+  // Measure the painted content before v-show hides the track. Its bounding
+  // box fills the viewport, while object-fit may leave space on either side.
+  if (img?.naturalWidth && imageElMatchesSrc(img, src)) {
+    const box = img.getBoundingClientRect()
+    const rect = computeContainRect(img.naturalWidth, img.naturalHeight, box.width, box.height)
+    setFlyFrame({ ...rect, left: rect.left + box.left, top: rect.top + box.top })
+  } else {
+    setFlyFrame(rectForSrc(src, imgRef.value))
+  }
   slideMode.value = false
   slideActive.value = false
-  flyDisplaySrcOverride.value = null
-  await nextTick()
-  if (slideImg) {
-    applyFlyFrameFromSlideImg(slideImg)
-  } else {
-    restoreFlyFrameForSrc(src)
-  }
-  await nextFrame()
 }
 
-function finalizeSlideNav(newSrc: string, onDone?: () => void) {
-  slideTrackTransition.value = 'none'
-  slideLeftSrc.value = newSrc
-  slideRightSrc.value = newSrc
-  slideTrackOffset.value = 0
+function finalizeSlideNav(newSrc: string) {
+  centerSlides(newSrc)
   slideActive.value = true
   slideMode.value = true
   switching = false
-  flyDisplaySrcOverride.value = null
   original.releaseOld()
-  onDone?.()
 }
 
-function slideCellSelector(cell: 'left' | 'right') {
-  return cell === 'left'
-    ? '.viewer-slide__cell:first-child img'
-    : '.viewer-slide__cell:last-child img'
-}
-
-function getSlideCellImg(cell: 'left' | 'right'): HTMLImageElement | null {
-  return slideTrackRef.value?.querySelector(slideCellSelector(cell)) as HTMLImageElement | null
-}
-
-async function waitSlideImgPaintReady(src: string, cell: 'left' | 'right', maxMs = 420) {
+async function waitSlideImgPaintReady(src: string, index: number, maxMs = 420) {
   await nextTick()
-  const img = getSlideCellImg(cell)
+  const img = slideTrackRef.value?.children.item(index)?.querySelector('img')
   if (!img || !viewerSrcMatches(img.src, src)) return
 
   await waitForNaturalSize(img, maxMs)
@@ -466,36 +409,6 @@ function waitSlideTrackTransitionEnd(fallbackMs: number) {
     track.addEventListener('transitionend', onEnd)
     window.setTimeout(finish, fallbackMs)
   })
-}
-
-async function settleSlideAfterNext(newSrc: string) {
-  slideTrackTransition.value = 'none'
-  slideLeftSrc.value = newSrc
-  await waitSlideImgPaintReady(newSrc, 'left')
-  slideTrackOffset.value = 0
-  slideRightSrc.value = newSrc
-  await nextFrame()
-}
-
-async function finalizeSlideNavAfterTransition(newSrc: string, direction: 'left' | 'right', onDone?: () => void) {
-  const vw = window.innerWidth
-  const endedOnNext = direction === 'right' && Math.abs(slideTrackOffset.value + vw) < 2
-
-  if (endedOnNext) {
-    await settleSlideAfterNext(newSrc)
-  } else {
-    slideTrackTransition.value = 'none'
-    slideLeftSrc.value = newSrc
-    slideRightSrc.value = newSrc
-    slideTrackOffset.value = 0
-  }
-
-  slideActive.value = true
-  slideMode.value = true
-  switching = false
-  flyDisplaySrcOverride.value = null
-  original.releaseOld()
-  onDone?.()
 }
 
 /** 等首帧尺寸就绪，避免 FLIP 用错比例；短超时避免永远卡住 */
@@ -690,9 +603,8 @@ function resetFlyFrameForOpen() {
 
 let switching = false
 
-function restoreFlyFrameForSrc(src: string) {
-  frameRect = rectForSrc(src, imgRef.value)
-  const r = frameRect
+function setFlyFrame(r: ReturnType<typeof computeContainRect>) {
+  frameRect = r
   flyFrameStyle.value = {
     position: 'fixed',
     left: `${r.left}px`,
@@ -715,36 +627,21 @@ async function playSlideTransition(oldSrc: string, newSrc: string, direction: 'l
   resetWheelAccum()
 
   const goingNext = direction === 'right'
-
-  if (goingNext) {
-    slideLeftSrc.value = oldSrc
-    slideRightSrc.value = newSrc
-  } else {
-    slideLeftSrc.value = newSrc
-    slideRightSrc.value = oldSrc
-  }
-
+  const current = { key: oldSrc }
+  const incoming = { key: newSrc }
+  slideCells.value = goingNext ? [undefined, current, incoming] : [incoming, current, undefined]
   slideTrackTransition.value = 'none'
-  const vw = window.innerWidth
-  slideTrackOffset.value = goingNext ? 0 : -vw
+  slideTrackOffset.value = 0
+  slideActive.value = true
+  slideMode.value = true
 
-  await nextTick()
-  if (!slideMode.value) slideActive.value = true
-  await nextFrame()
-  void slideTrackRef.value?.offsetWidth
-
-  const incomingCell = goingNext ? 'right' : 'left'
-  await waitSlideImgPaintReady(newSrc, incomingCell)
+  await waitSlideImgPaintReady(newSrc, goingNext ? 2 : 0)
   if (transitionGen !== slideTransitionGeneration) return
-
+  void slideTrackRef.value?.offsetWidth
   slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
-  await nextFrame()
-  slideTrackOffset.value = goingNext ? -vw : 0
-
-  void waitSlideTrackTransitionEnd(SLIDE_MS + 80).then(async () => {
-    if (transitionGen !== slideTransitionGeneration) return
-    await finalizeSlideNavAfterTransition(newSrc, direction)
-  })
+  slideTrackOffset.value = goingNext ? -window.innerWidth : window.innerWidth
+  await waitSlideTrackTransitionEnd(SLIDE_MS + 80)
+  if (transitionGen === slideTransitionGeneration) finalizeSlideNav(newSrc)
 }
 
 async function switchTo(newIndex: number, direction: 'left' | 'right') {
@@ -761,7 +658,7 @@ function emitEdgeNavigate(direction: 'prev' | 'next') {
 }
 
 function prevImage() {
-  if (switching && !pendingTouchEdgeNav) return
+  if (switching || touchDragging) return
   if (currentIndex.value <= 0) {
     emitEdgeNavigate('prev')
     return
@@ -770,7 +667,7 @@ function prevImage() {
 }
 
 function nextImage() {
-  if (switching && !pendingTouchEdgeNav) return
+  if (switching || touchDragging) return
   if (currentIndex.value >= props.images.length - 1) {
     emitEdgeNavigate('next')
     return
@@ -784,23 +681,19 @@ function close() {
 
 function onImageLoad() {
   const el = imgRef.value
-  const src = flyDisplaySrc.value
+  const src = currentImage.value
   if (el && src && el.naturalWidth > 0) {
     rememberNaturalSize(src, el.naturalWidth, el.naturalHeight)
     if (!slideActive.value && !switching) {
-      restoreFlyFrameForSrc(src)
+      setFlyFrame(rectForSrc(src, imgRef.value))
     }
   }
 }
 
-function onSlideImgLoad(event: Event) {
+function onSlideImgLoad(event: Event, key: string) {
   const img = event.target as HTMLImageElement
-  if (img.naturalWidth > 0) {
-    for (const src of [slideLeftSrc.value, slideRightSrc.value]) {
-      if (src && viewerSrcMatches(img.currentSrc || img.src, src)) {
-        rememberNaturalSize(src, img.naturalWidth, img.naturalHeight)
-      }
-    }
+  if (img.naturalWidth > 0 && viewerSrcMatches(img.currentSrc || img.src, key)) {
+    rememberNaturalSize(key, img.naturalWidth, img.naturalHeight)
   }
 }
 
@@ -817,8 +710,7 @@ watch(internalVisible, (open) => {
     window.removeEventListener('keydown', onKeydown)
     original.clear()
     naturalSizeCache.clear()
-    slideLeftSrc.value = ''
-    slideRightSrc.value = ''
+    slideCells.value = []
   }
 })
 
@@ -888,8 +780,6 @@ watch(
 
       pendingTouchEdgeNav = null
       touchDragging = false
-      touchDragMode = null
-      flyDisplaySrcOverride.value = null
 
       internalVisible.value = true
       lockScroll()
@@ -920,10 +810,11 @@ watch(
       maskVisible.value = false
       switching = true
       const wasSlideMode = slideMode.value
+      cleanupTouchDragListeners()
+      activeTouchId = null
+      touchAxisLocked = null
       pendingTouchEdgeNav = null
       touchDragging = false
-      touchDragMode = null
-      flyDisplaySrcOverride.value = null
 
       if (props.skipExitAnimation) {
         slideActive.value = false
@@ -941,7 +832,9 @@ watch(
       await nextFrame()
 
       if (wasSlideMode) {
-        await syncFlyFromSlideForExit()
+        showFlyFromSlide()
+        await nextTick()
+        await nextFrame()
       } else {
         slideActive.value = false
         slideMode.value = false
@@ -999,7 +892,7 @@ const showNextBtn = computed(() => navEligible.value && displayCurrent.value < d
 const currentImage = computed(() => props.images[currentIndex.value] || '')
 
 function loadOriginal() {
-  if (props.visible) void original.load(currentImage.value, props.previewSrc)
+  if (props.visible) void original.load(currentImage.value, props.previewSrc, props.fileSize)
 }
 
 watch([() => props.visible, currentImage], ([visible]) => {
@@ -1007,7 +900,12 @@ watch([() => props.visible, currentImage], ([visible]) => {
   else original.cancel()
 }, { immediate: true })
 
-const flyDisplaySrc = computed(() => flyDisplaySrcOverride.value ?? currentImage.value)
+watch([() => props.adjacentPrev, () => props.adjacentNext], () => {
+  if (slideMode.value && !switching && !touchDragging && slideCells.value[1]?.key === currentImage.value) {
+    centerSlides(currentImage.value)
+  }
+})
+
 const currentLiveVideoUrl = computed(() => {
   const urls = props.liveVideoUrls ?? []
   return urls[currentIndex.value]?.trim() ?? ''
@@ -1038,148 +936,64 @@ function hasLocalAdjacentImage(mode: 'next' | 'prev') {
   return currentIndex.value > 0
 }
 
-function finishTouchDragEdgeNavigate(mode: 'next' | 'prev') {
-  touchDragging = false
-  touchDragMode = null
-  switching = true
-  pendingTouchEdgeNav = mode
-  slideTrackTransition.value = 'none'
-  if (mode === 'next') nextImage()
-  else prevImage()
-}
-
-function handoffTouchEdgeNav(newSrc: string) {
-  pendingTouchEdgeNav = null
-  finalizeTouchDragSwitch(newSrc)
-}
-
 function touchCanCommit(mode: 'next' | 'prev') {
-  if (mode === 'next') return showNextBtn.value
-  return showPrevBtn.value
+  return mode === 'next' ? showNextBtn.value : showPrevBtn.value
 }
 
-function beginTouchDrag(mode: 'next' | 'prev') {
+function beginTouchDrag() {
   viewerGeneration++
-  const vw = window.innerWidth
-  const currentSrc = props.images[currentIndex.value] ?? ''
-  const peek = (mode === 'next' ? props.adjacentNextSrc : props.adjacentPrevSrc) ?? ''
-  touchDragMode = mode
+  touchDragging = true
   stopLivePlayback()
-  flyDisplaySrcOverride.value = null
-
-  if (mode === 'next') {
-    slideLeftSrc.value = currentSrc
-    slideRightSrc.value = peek
-    slideTrackOffset.value = 0
-  } else {
-    slideLeftSrc.value = peek
-    slideRightSrc.value = currentSrc
-    slideTrackOffset.value = -vw
-  }
-
-  slideTrackTransition.value = 'none'
+  centerSlides(currentImage.value)
   slideActive.value = true
-  void slideTrackRef.value?.offsetWidth
+  slideMode.value = true
 }
 
 function applyTouchDragOffset(dx: number) {
-  if (!touchDragMode) return
   const vw = window.innerWidth
-  const canCommit = touchCanCommit(touchDragMode)
-
-  if (touchDragMode === 'next') {
-    let offset = dx
-    if (canCommit) {
-      offset = Math.max(-vw, Math.min(0, dx))
-    } else {
-      offset = Math.max(-vw * 0.28, Math.min(0, dx * TOUCH_RUBBER_BAND))
-    }
-    slideTrackOffset.value = offset
-    return
-  }
-
-  let offset = -vw + dx
-  if (canCommit) {
-    offset = Math.max(-vw, Math.min(0, offset))
-  } else {
-    offset = Math.min(0, Math.max(-vw, -vw + dx * TOUCH_RUBBER_BAND))
-  }
-  slideTrackOffset.value = offset
+  const canCommit = touchCanCommit(dx < 0 ? 'next' : 'prev')
+  const max = canCommit ? vw : vw * 0.28
+  const offset = canCommit ? dx : dx * TOUCH_RUBBER_BAND
+  slideTrackOffset.value = Math.max(-max, Math.min(max, offset))
 }
 
-function snapBackTouchDrag(targetOffset: number) {
-  switching = true
-  const src = props.images[currentIndex.value] ?? ''
-  slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
-  slideTrackOffset.value = targetOffset
-  void waitSlideTrackTransitionEnd(SLIDE_MS + 80).then(() => {
-    finalizeSlideNav(src, () => {
-      touchDragging = false
-      touchDragMode = null
-    })
-  })
-}
-
-async function finalizeTouchDragSwitch(newSrc: string) {
-  touchDragging = false
-  touchDragMode = null
+async function completeTouchDrag(dx: number) {
+  if (!touchDragging) return
   const gen = ++slideTransitionGeneration
-  // Keep the thumbnail visible while the selected full image decodes offscreen.
-  const cell = Math.abs(slideTrackOffset.value + window.innerWidth) < 2 ? 'left' : 'right'
-  if (cell === 'left') slideLeftSrc.value = newSrc
-  else slideRightSrc.value = newSrc
-  await nextTick()
-  await waitSlideImgPaintReady(newSrc, cell)
-  if (gen === slideTransitionGeneration) finalizeSlideNav(newSrc)
-}
-
-function completeTouchDrag(dx: number) {
-  if (!touchDragging || !touchDragMode) return
-
   const vw = window.innerWidth
+  const mode = dx < 0 ? 'next' : 'prev'
   const threshold = Math.min(vw * TOUCH_COMMIT_RATIO, TOUCH_COMMIT_MIN_PX)
-  const mode = touchDragMode
-
-  if (mode === 'next') {
-    if (dx < -threshold && touchCanCommit('next')) {
-      switching = true
-      slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
-      slideTrackOffset.value = -vw
-      void waitSlideTrackTransitionEnd(SLIDE_MS + 80).then(() => {
-        if (hasLocalAdjacentImage('next')) {
-          const newIndex = currentIndex.value + 1
-          currentIndex.value = newIndex
-          finalizeTouchDragSwitch(props.images[newIndex] ?? '')
-        } else {
-          finishTouchDragEdgeNavigate('next')
-        }
-      })
-      return
-    }
-    snapBackTouchDrag(0)
+  const commit = Math.abs(dx) > threshold && touchCanCommit(mode)
+  switching = true
+  touchDragging = false
+  slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
+  slideTrackOffset.value = commit ? (mode === 'next' ? -vw : vw) : 0
+  await waitSlideTrackTransitionEnd(SLIDE_MS + 80)
+  if (gen !== slideTransitionGeneration || !props.visible) return
+  if (!commit) {
+    finalizeSlideNav(currentImage.value)
     return
   }
-
-  if (dx > threshold && touchCanCommit('prev')) {
-    switching = true
-    slideTrackTransition.value = `transform ${SLIDE_MS}ms ${EASING}`
-    slideTrackOffset.value = 0
-    void waitSlideTrackTransitionEnd(SLIDE_MS + 80).then(() => {
-      if (hasLocalAdjacentImage('prev')) {
-        const newIndex = currentIndex.value - 1
-        currentIndex.value = newIndex
-        finalizeTouchDragSwitch(props.images[newIndex] ?? '')
-      } else {
-        finishTouchDragEdgeNavigate('prev')
-      }
-    })
+  if (hasLocalAdjacentImage(mode)) {
+    currentIndex.value += mode === 'next' ? 1 : -1
+    await nextTick()
+    if (gen === slideTransitionGeneration) finalizeSlideNav(currentImage.value)
     return
   }
-  snapBackTouchDrag(-vw)
+  // Only a committed swipe selects a different image and downloads its original.
+  pendingTouchEdgeNav = mode
+  emitEdgeNavigate(mode)
 }
 
 function onViewerTouchStart(event: TouchEvent) {
   if (!internalVisible.value || switching) return
+  if (event.target instanceof Element && event.target.closest('button, a, [role="button"], video')) return
+  if (event.touches.length > 1) {
+    cleanupTouchDragListeners()
+    activeTouchId = null
+    if (touchDragging) void completeTouchDrag(0)
+    return
+  }
   if (slideActive.value && !slideMode.value && !touchDragging) return
   if (!navEligible.value) return
 
@@ -1192,7 +1006,6 @@ function onViewerTouchStart(event: TouchEvent) {
   touchStartY = touch.clientY
   touchAxisLocked = null
   touchDragging = false
-  touchDragMode = null
 
   document.addEventListener('touchmove', onDocumentTouchMove, { passive: false })
   document.addEventListener('touchend', onDocumentTouchEnd)
@@ -1226,12 +1039,7 @@ function onDocumentTouchMove(event: TouchEvent) {
   if (touchAxisLocked !== 'x') return
   event.preventDefault()
 
-  if (!touchDragging) {
-    if (dx < 0) beginTouchDrag('next')
-    else if (dx > 0) beginTouchDrag('prev')
-    else return
-    touchDragging = true
-  }
+  if (!touchDragging) beginTouchDrag()
 
   scheduleTouchDragOffset(dx)
 }
@@ -1244,9 +1052,11 @@ function onDocumentTouchEnd(event: TouchEvent) {
   }
 
   const touch = getTrackedTouch(event)
+  const vertical = touchAxisLocked === 'y'
   cleanupTouchDragListeners()
 
   if (!touch || !internalVisible.value) {
+    if (touchDragging && internalVisible.value) void completeTouchDrag(0)
     activeTouchId = null
     touchAxisLocked = null
     return
@@ -1257,12 +1067,12 @@ function onDocumentTouchEnd(event: TouchEvent) {
   activeTouchId = null
   touchAxisLocked = null
 
-  if (event.type === 'touchcancel') {
-    if (touchDragging) snapBackTouchDrag(touchDragMode === 'prev' ? -window.innerWidth : 0)
+  if (event.type === 'touchcancel' || vertical) {
+    if (touchDragging) void completeTouchDrag(0)
     return
   }
   if (touchDragging) {
-    completeTouchDrag(dx)
+    void completeTouchDrag(dx)
     return
   }
 
@@ -1287,16 +1097,7 @@ function stopLivePlayback() {
 async function playLivePlayback() {
   const url = currentLiveVideoUrl.value
   if (!url) return
-  if (slideMode.value) {
-    const src = currentImage.value
-    const slideImg = findSlideImgForSrc(src)
-    slideMode.value = false
-    slideActive.value = false
-    flyDisplaySrcOverride.value = null
-    await nextTick()
-    if (slideImg) applyFlyFrameFromSlideImg(slideImg)
-    else restoreFlyFrameForSrc(src)
-  }
+  if (slideMode.value) showFlyFromSlide()
   livePlaying.value = true
   await nextTick()
   const video = liveVideoRef.value
@@ -1311,7 +1112,7 @@ async function playLivePlayback() {
 
 function onViewerStageClick(event: MouseEvent) {
   if (event.button !== 0) return
-  if (touchDragging) return
+  if (switching || touchDragging) return
   if (!currentLiveVideoUrl.value) return
   if (livePlaying.value) return
   void playLivePlayback()
@@ -1334,7 +1135,8 @@ watch(
       return
     }
     if (pendingTouchEdgeNav) {
-      handoffTouchEdgeNav(newSrc)
+      pendingTouchEdgeNav = null
+      finalizeSlideNav(newSrc)
       return
     }
     void playSlideTransition(oldSrc, newSrc, props.slideDirection ?? 'right')
@@ -1347,36 +1149,43 @@ watch(
 
 .viewer-image-progress {
   position: absolute;
-  inset: auto auto env(safe-area-inset-bottom, 0px) 0;
-  width: 100vw;
+  inset: auto 0 env(safe-area-inset-bottom, 0px);
   z-index: 10003;
   height: 3px;
-  overflow: hidden;
   background: rgb(231 231 231 / 90%);
   pointer-events: none;
+  user-select: none;
 
   span {
     display: block;
     height: 100%;
     background: #000;
     transform-origin: left;
-    transition: transform 160ms linear;
+    transition: transform 80ms linear;
   }
 
-  .is-indeterminate {
-    width: 28%;
-    animation: original-loading 1.25s ease-in-out infinite;
+  small {
+    position: absolute;
+    bottom: 6px;
+    left: max(10px, env(safe-area-inset-left, 0px));
+    padding: 0 4px;
+    border-radius: 4px;
+    color: #111;
+    background: rgb(255 255 255 / 90%);
+    font-size: 11px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &[aria-valuenow='100'] {
+    opacity: 0;
+    transition: opacity 100ms linear 180ms;
   }
 
   @media (prefers-reduced-motion: reduce) {
+    &[aria-valuenow='100'] { opacity: 1; transition: none; }
     span { transition: none; }
-    .is-indeterminate { animation: none; margin-inline: auto; }
   }
-}
-
-@keyframes original-loading {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(360%); }
 }
 
 .viewer-image-error {
@@ -1451,12 +1260,15 @@ watch(
   z-index: 1;
   overflow: hidden;
   pointer-events: none;
+
+  &.is-live { pointer-events: auto; }
 }
 
 .viewer-slide__track {
   display: flex;
   flex-direction: row;
-  width: 200vw;
+  width: 300vw;
+  margin-left: -100vw;
   height: 100%;
   will-change: transform;
   backface-visibility: hidden;
@@ -1471,10 +1283,8 @@ watch(
 }
 
 .viewer-slide__img {
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   pointer-events: none;
   user-select: none;

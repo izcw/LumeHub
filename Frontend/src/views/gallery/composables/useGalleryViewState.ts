@@ -45,8 +45,8 @@ import { useNavAddModalStore } from '@/stores/navAddModal'
 import { isMajorPlaceholderFolderKey } from '@/utils/categoryFolderKey'
 import { sortGalleryRows, type GalleryItemSortMode } from '@/utils/galleryItemOrder'
 import { galleryCardSrc, galleryMediaKindFromUrl, isGalleryImageItem } from '@/utils/galleryMedia'
-import { copyTextToClipboard } from '@/utils/clipboard'
-import { resolveEditorOriginalUrl, buildShareableResourceUrl } from '@/utils/resourceUrl'
+import { useGalleryLinks } from '@/composables/useGalleryLinks'
+import { resolveEditorOriginalUrl } from '@/utils/resourceUrl'
 import type { GalleryItemEditPayload } from '@/components/gallery/GalleryItemEditDialog.vue'
 import { useMessageStore } from '@/stores/message'
 import type GalleryStage from '../GalleryStage.vue'
@@ -55,7 +55,6 @@ import {
   formatCardDateFromIso,
   linkNameFromResourceUrl,
   resolveGalleryItemContext,
-  toAbsoluteResourceUrl,
   isGalleryVideoItem,
 } from '../utils'
 import {
@@ -818,18 +817,22 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     return displayList.value[viewerNavIndex.value] ?? null
   })
 
-  function galleryAdjacentPeekSrc(direction: 'prev' | 'next'): string | undefined {
+  function galleryAdjacentPreview(direction: 'prev' | 'next') {
     if (!viewerVisible.value) return undefined
-    const item = displayList.value[viewerNavIndex.value]
-    if (!item) return undefined
-    const adjacent = findAdjacentGalleryItem(item.id, direction)
+    const adjacent = displayList.value[viewerNavIndex.value + (direction === 'prev' ? -1 : 1)]
     if (!adjacent) return undefined
     const thumb = adjacent.src?.trim()
-    return thumb && galleryMediaKindFromUrl(thumb) === 'image' ? thumb : undefined
+    if (
+      !thumb ||
+      thumb === adjacent.fullSrc ||
+      thumb === adjacent.originalUrl ||
+      galleryMediaKindFromUrl(thumb) !== 'image'
+    ) return undefined
+    return { key: adjacent.fullSrc, thumbnail: thumb }
   }
 
-  const viewerAdjacentPrevSrc = computed(() => galleryAdjacentPeekSrc('prev'))
-  const viewerAdjacentNextSrc = computed(() => galleryAdjacentPeekSrc('next'))
+  const viewerAdjacentPrev = computed(() => galleryAdjacentPreview('prev'))
+  const viewerAdjacentNext = computed(() => galleryAdjacentPreview('next'))
 
   const startRect = ref<DOMRect | null>(null)
 
@@ -853,7 +856,6 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   function buildFileDetailPayload(item: GalleryListItem): GalleryFileDetailPayload {
     return {
       fullSrc: item.fullSrc,
-      originalUrl: item.originalUrl,
       shortUrl: item.shortUrl,
       linkName: item.linkName,
       title: item.title,
@@ -894,31 +896,9 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     a.remove()
   }
 
-  async function handleFileDetailCopyLink() {
-    const p = fileDetailPayload.value
-    if (!p) return
-    const id = fileDetailItemId.value
-    const item = id ? displayList.value.find((row) => row.id === id) : null
-    const fk = item
-      ? resolveGalleryItemContext(item.id, folderKey.value).folderKey
-      : folderKey.value
-    const requiresKey = folderResourceRequiresViewKeyByFolderKey(categoryNavStore.doc, fk)
-    const viewKey = requiresKey ? getGalleryViewGrant(fk) : ''
-    const abs = buildShareableResourceUrl(p.originalUrl || p.fullSrc, {
-      requiresViewKey: requiresKey,
-      viewKey,
-    })
-    if (!abs) return
-    const ok = await copyTextToClipboard(abs)
-    if (!ok) {
-      messageStore.show('复制失败', 'error')
-      return
-    }
-    if (requiresKey && !viewKey) {
-      messageStore.show('链接已复制；加密相册需在链接后加 ?k=查看密码', 'success')
-      return
-    }
-    messageStore.show('链接已复制', 'success')
+  function handleFileDetailCopyLink() {
+    const item = viewerToolbarItem.value
+    if (item) return handleItemCopyLink(item)
   }
 
   function findAdjacentGalleryItem(
@@ -928,11 +908,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     const list = displayList.value
     const idx = list.findIndex((row) => row.id === fromItemId)
     if (idx < 0) return null
-    const step = direction === 'next' ? 1 : -1
-    for (let i = idx + step; i >= 0 && i < list.length; i += step) {
-      return list[i]!
-    }
-    return null
+    return list[idx + (direction === 'next' ? 1 : -1)] ?? null
   }
 
   function openViewerForGalleryItem(item: GalleryListItem, fromRect: DOMRect | null) {
@@ -1066,9 +1042,9 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     return fk ? siblingTransferOptions(fk) : []
   })
 
-  function openItemEdit(item: GalleryListItem) {
+  function itemPayload(item: GalleryListItem): GalleryItemEditPayload {
     const { folderKey: fk, itemId } = resolveGalleryItemContext(item.id, folderKey.value)
-    editPayload.value = {
+    return {
       folderKey: fk,
       itemId,
       categoryName: item.categoryName || categoryDisplayName.value,
@@ -1089,6 +1065,33 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       isLivePhoto: item.isLivePhoto,
       liveVideoUrl: item.liveVideoUrl,
     }
+  }
+
+  const sharePayload = shallowRef<GalleryItemEditPayload | null>(null)
+
+  function openItemShare(item: GalleryListItem) {
+    sharePayload.value = itemPayload(item)
+  }
+
+  function closeItemShare() {
+    sharePayload.value = null
+  }
+
+  function handleAliasSaved(item: ApiCategoryItem, folder: string) {
+    const target = sharePayload.value
+    if (!target || target.itemId !== item.id || target.folderKey !== folder) return
+    sharePayload.value = {
+      ...target,
+      linkName: item.linkName,
+      shortUrl: item.shortUrl,
+      updatedAt: item.updatedAt,
+    }
+    galleryItemsSyncStore.publish({ kind: 'upsert', folder, item, aliasFrom: target.updatedAt ?? '' })
+    messageStore.show('短链接已更新', 'success')
+  }
+
+  function openItemEdit(item: GalleryListItem) {
+    editPayload.value = itemPayload(item)
     editDialogOpen.value = true
   }
 
@@ -1231,25 +1234,11 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     a.remove()
   }
 
-  async function handleItemCopyLink(item: GalleryListItem) {
+  const { copyLink } = useGalleryLinks()
+
+  function handleItemCopyLink(item: GalleryListItem) {
     const { folderKey: fk } = resolveGalleryItemContext(item.id, folderKey.value)
-    const requiresKey = folderResourceRequiresViewKeyByFolderKey(categoryNavStore.doc, fk)
-    const viewKey = requiresKey ? getGalleryViewGrant(fk) : ''
-    const abs = buildShareableResourceUrl(item.originalUrl || item.fullSrc, {
-      requiresViewKey: requiresKey,
-      viewKey,
-    })
-    if (!abs) return
-    const ok = await copyTextToClipboard(abs)
-    if (!ok) {
-      messageStore.show('复制失败', 'error')
-      return
-    }
-    if (requiresKey && !viewKey) {
-      messageStore.show('链接已复制；加密相册需在链接后加 ?k=查看密码', 'success')
-      return
-    }
-    messageStore.show('链接已复制', 'success')
+    return copyLink(fk, item.originalUrl || item.fullSrc)
   }
 
   const loading = ref(true)
@@ -1441,6 +1430,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     if (!previous) return
     const next = displayList.value.find(row => row.id === previous.id)
     if (!next) closeAllViewers()
+    else if (fileDetailOpen.value) openFileDetail(next)
     else if (next.fullSrc === previous.fullSrc) syncViewerNavIndex(next)
     else openViewerForGalleryItem(next, null)
   }
@@ -1476,6 +1466,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     revision++
     if (change.kind === 'reload') {
       if (id && rowId) {
+        if (sharePayload.value?.folderKey === folder && sharePayload.value.itemId === id) closeItemShare()
         invalidatedRows.add(rowId)
         inserts.delete(rowId)
       }
@@ -1488,6 +1479,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       invalidatedRows.add(rowId)
       inserts.delete(rowId)
       if (editPayload.value?.folderKey === folder && editPayload.value.itemId === id) closeItemEdit()
+      if (sharePayload.value?.folderKey === folder && sharePayload.value.itemId === id) closeItemShare()
       rows.value = rows.value.filter(row => row.id !== rowId)
       redisplay()
       return
@@ -1508,7 +1500,15 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     // large batch triggers one filter/sort/layout pass per burst, not per file.
     if (!change.created && rows.value.some(old => old.id === rowId)) {
       inserts.delete(rowId)
-      rows.value = rows.value.map(old => old.id === rowId ? row : old)
+      rows.value = rows.value.map(old => {
+        if (old.id !== rowId) return old
+        // An alias-only save has no new media bytes. Preserve the open image
+        // and its versioned URLs without downloading it a second time.
+        if (change.aliasFrom !== undefined && change.aliasFrom === (old.updatedAt ?? '')) {
+          return { ...old, shortUrl: row.shortUrl, linkName: row.linkName, updatedAt: row.updatedAt }
+        }
+        return row
+      })
       redisplay()
     } else {
       inserts.set(rowId, row)
@@ -1631,6 +1631,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     stopPendingChanges()
     closeAllViewers()
     closeItemEdit()
+    closeItemShare()
     picRows.value = []
     displayList.value = []
     void loadCategory()
@@ -1655,6 +1656,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     () => authStore.canEditGallery ? authStore.currentUser?.id : undefined,
     (_, previous) => {
       if (previous && editDialogOpen.value) closeItemEdit()
+      closeItemShare()
     },
   )
 
@@ -1665,6 +1667,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
         stopPendingChanges()
         closeAllViewers()
         closeItemEdit()
+        closeItemShare()
         globalPool.value = []
         picRows.value = []
         displayList.value = []
@@ -1784,6 +1787,10 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     closeItemTransfer,
     handleItemTransferConfirm,
     openItemEdit,
+    sharePayload,
+    openItemShare,
+    closeItemShare,
+    handleAliasSaved,
     editTransferOptions,
     handleItemTransferFromEdit,
     handleCardView,
@@ -1820,8 +1827,8 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     viewerNavCurrent,
     viewerNavTotal,
     viewerToolbarItem,
-    viewerAdjacentPrevSrc,
-    viewerAdjacentNextSrc,
+    viewerAdjacentPrev,
+    viewerAdjacentNext,
     canTransferGalleryItem,
     viewerSlideDirection,
     viewerSkipExit,

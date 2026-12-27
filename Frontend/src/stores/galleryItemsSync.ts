@@ -4,7 +4,7 @@ import type { ApiCategoryItem } from '@/api/types'
 
 export type GalleryChange =
   | { kind: 'remove'; folder: string; id: string }
-  | { kind: 'upsert'; folder: string; item: ApiCategoryItem; created?: boolean }
+  | { kind: 'upsert'; folder: string; item: ApiCategoryItem; created?: boolean; aliasFrom?: string }
   | { kind: 'reload'; folder: string; id?: string }
 
 const topic = 'lumehub:gallery-v2'

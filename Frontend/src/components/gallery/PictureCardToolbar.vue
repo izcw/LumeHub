@@ -69,16 +69,15 @@
           <img :src="iconDownload" alt="" draggable="false" />
         </div>
       </Tooltip>
+      <Tooltip v-if="!deleteOnly" text="分享">
+        <button type="button" class="card-action" aria-label="分享" @click="emit('share')">
+          <img :src="iconShare" alt="" draggable="false" />
+        </button>
+      </Tooltip>
       <Tooltip v-if="!deleteOnly" text="复制链接">
-        <div
-          class="card-action"
-          role="button"
-          tabindex="0"
-          aria-label="复制链接"
-          @click="emit('copy-link')"
-        >
+        <button type="button" class="card-action" aria-label="复制链接" @click="emit('copy-link')">
           <img :src="iconCopy" alt="" draggable="false" />
-        </div>
+        </button>
       </Tooltip>
     </div>
   </div>
@@ -94,6 +93,7 @@ import iconRecover from '@/assets/icon/recover.svg?url'
 import iconEdit from '@/assets/icon/edit.svg?url'
 import iconEye from '@/assets/icon/eye.svg?url'
 import iconDownload from '@/assets/icon/download.svg?url'
+import iconShare from '@/assets/icon/share.svg?url'
 import iconCopy from '@/assets/icon/copy.svg?url'
 import Popconfirm from '@/components/shared-ui/Popconfirm.vue'
 import Tooltip from '@/components/shared-ui/Tooltip.vue'
@@ -126,6 +126,7 @@ const emit = defineEmits<{
   delete: []
   edit: []
   download: []
+  share: []
   'copy-link': []
   'pin-change': [pinned: boolean]
 }>()
@@ -263,6 +264,9 @@ const hasMetaStack = computed(() => Boolean(metaSizeText.value || metaFormatText
 }
 
 .card-action {
+  background: none;
+  border: 0;
+  padding: 0;
   width: 26px;
   height: 26px;
   border-radius: 999px;
@@ -288,6 +292,21 @@ const hasMetaStack = computed(() => Boolean(metaSizeText.value || metaFormatText
     background: rgba(255, 255, 255, 0.16);
     transform: translateY(-1px);
   }
+}
+
+@media (max-width: 380px) {
+  .card-toolbar--inline {
+    gap: 5px;
+    padding-inline: 6px;
+    max-width: 100%;
+
+    .card-meta-stack { padding-right: 5px; }
+    .card-toolbar-actions { gap: 0; }
+  }
+}
+
+@media (max-width: 350px) {
+  .card-toolbar--inline .card-meta-stack { display: none; }
 }
 
 a.card-action {

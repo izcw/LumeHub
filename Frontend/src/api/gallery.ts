@@ -91,13 +91,7 @@ export async function completeUploadThumbnail(
   }
 }
 
-export type PatchCategoryItemBody = {
-  linkName?: string
-  title?: string
-  tags?: string[]
-  revertEdited?: boolean
-  expectedUpdatedAt?: string
-}
+type PatchCategoryItemBody = EditFields | { revertEdited: true }
 
 export async function deleteCategoryItem(folderKey: string, itemId: string): Promise<void> {
   await http.delete(
@@ -114,6 +108,17 @@ export async function transferCategoryItem(
     `/api/category/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/transfer`,
     { targetFolderKey },
   )
+}
+
+// JSON edits replace the entire metadata set. The form endpoint only
+// changes fields present in the request, so renaming cannot erase title/tags.
+export async function saveCategoryItemAlias(target: EditTarget, linkName: string) {
+  const { url, params } = editRequest(target)
+  const form = new FormData()
+  form.set('expectedUpdatedAt', target.updatedAt ?? '')
+  form.set('linkName', linkName)
+  const { data } = await http.patch<ApiCategoryItem>(url, form, { params })
+  return data
 }
 
 async function patchCategoryItem(target: EditTarget, body: PatchCategoryItemBody) {

@@ -33,6 +33,7 @@
           @edit="$emit('edit', $event)"
           @view="$emit('view', $event)"
           @download="$emit('download', $event)"
+          @share="$emit('share', $event)"
           @copy-link="$emit('copy-link', $event)"
           @aspect-hw="(id, hw) => $emit('aspect-hw', id, hw)"
         />
@@ -77,6 +78,7 @@ const emit = defineEmits<{
   (e: 'edit', item: GalleryDisplayItem): void
   (e: 'view', item: GalleryDisplayItem): void
   (e: 'download', item: GalleryDisplayItem): void
+  (e: 'share', item: GalleryDisplayItem): void
   (e: 'copy-link', item: GalleryDisplayItem): void
   (e: 'aspect-hw', itemId: string, hw: number): void
 }>()

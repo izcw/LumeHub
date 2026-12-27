@@ -29,7 +29,7 @@
           activeTab === 'text' || activeTab === 'archive' || activeTab === 'office',
       }"
       :aria-busy="busy"
-      :inert="!!confirmation"
+      :inert="!!confirmation || shareOpen"
       tabindex="-1"
       @dragenter.stop.prevent
       @dragover.stop.prevent
@@ -68,32 +68,13 @@
               <span>{{ previewSizeText }}</span>
               <span v-if="isImage && cropReady">{{ naturalSizeText }}</span>
               <span v-if="canRevertEdited">编辑版</span>
+              <Button class="edit-share" size="small" type="info" :icon-src="iconShare" @click="shareOpen = true">分享</Button>
             </div>
             <div class="item-edit__section">
               <label class="item-edit__field">
                 <span>标题</span>
                 <Input v-model="titleModel" placeholder="为资源添加标题" />
               </label>
-              <div class="item-edit__field">
-                <label for="resource-alias">短链接别名</label>
-                <Input
-                  id="resource-alias"
-                  v-model="linkStemModel"
-                  placeholder="例如 report_v2.final"
-                />
-                <p v-if="aliasError" role="alert" class="edit-validation">{{ aliasError }}</p>
-                <button
-                  v-else-if="shareableShortLinkPreview"
-                  type="button"
-                  class="alias-link"
-                  :title="shareableShortLinkPreview"
-                  aria-label="复制短链接"
-                  @click="copyShareableShortLink"
-                >
-                  <span>{{ shareableShortLinkPreview }}</span
-                  ><img :src="iconCopy" alt="" width="15" height="15" />
-                </button>
-              </div>
               <div class="item-edit__field">
                 <span>标签</span>
                 <div class="tag-picker">
@@ -123,7 +104,8 @@
                 </div>
               </div>
               <div v-if="payload?.isLivePhoto" class="info-note">编辑静图时会保留实况视频。</div>
-              <div v-if="folderAccessHint" class="info-note">{{ folderAccessHint }}</div>
+              <p v-if="aliasError" class="edit-validation" role="alert">{{ aliasError }}，请在「分享」中修改。</p>
+              <div v-else-if="aliasChanged" class="info-note">短链接别名将在应用编辑时一起保存。</div>
             </div>
             <DetailsCollapse summary="详细信息">
               <div class="info-grid info-grid--compact">
@@ -956,6 +938,15 @@
       </section>
     </div>
   </Dialog>
+  <GalleryShareDialog
+    v-if="shareOpen && payload"
+    :payload="payload"
+    editable
+    :draft-alias="linkStemModel"
+    :z-index="zIndex + 60"
+    @apply="linkStemModel = $event"
+    @close="shareOpen = false"
+  />
   <Dialog
     :open="!!confirmation"
     :title="confirmCopy.title"
@@ -988,7 +979,8 @@ import './editor/tools.scss'
 import { editError, resourceFormat, resourceTool, type ResourceTool } from './editor/resourceTools'
 import iconFile from '@/assets/icon/File.svg?url'
 import iconUpload from '@/assets/icon/upload.svg?url'
-import iconCopy from '@/assets/icon/copy.svg?url'
+import iconShare from '@/assets/icon/share.svg?url'
+import GalleryShareDialog from './GalleryShareDialog.vue'
 import iconArchive from '@/assets/icon/Compress.svg?url'
 import iconEdit from '@/assets/icon/edit.svg?url'
 import iconVideo from '@/assets/icon/video.svg?url'
@@ -1013,12 +1005,11 @@ import { formatFileSize } from '@/utils/formatFileSize'
 import { readImageExif, exifToDisplayRows, type ExifResult } from '@/utils/imageExif'
 import {
   toAbsoluteResourceUrl,
-  buildShareableResourceUrl,
-  buildShortLinkPreview,
+  resourceLinkExtension,
+  validateLinkAlias,
   composeLinkName,
   linkNameExtension,
   resolveEditorOriginalUrl,
-  resolveEditorThumbnailUrl,
   resolveLinkStem,
 } from '@/utils/resourceUrl'
 import iconInformation from '@/assets/icon/information.svg?url'
@@ -1049,20 +1040,12 @@ import {
   saveCropRatios,
 } from '@/utils/cropRatioPresets'
 import { copyTextToClipboard } from '@/utils/clipboard'
-import {
-  effectiveFolderAccessPolicy,
-  folderAccessPolicyHint,
-  folderResourceRequiresViewKey,
-  lookupGalleryFolder,
-} from '@/utils/galleryAccess'
-import { getGalleryViewGrant } from '@/utils/galleryViewGrant'
 import { linkNameFromResourceUrl } from '@/views/gallery/utils'
 import { useMessageStore } from '@/stores/message'
 import { CHUNK_THRESHOLD } from '@/api/upload'
 import type { UploadFile } from '@/utils/uploadSource'
 import { canPause, useUploadQueue, type ReplacementDraft } from '@/stores/uploadQueue'
 import UploadTaskProgress from './UploadTaskProgress.vue'
-import { useCategoryNavStore } from '@/stores/categoryNav'
 import { GALLERY_TAG_OPTIONS } from '@/stores/gallerySearch'
 import {
   IMAGE_PRESETS,
@@ -1161,36 +1144,7 @@ const replacementTask = computed(() => replacement.value?.task)
 const restoringSource = computed(() => replacementTask.value?.status === 'restoring')
 const canPauseReplacement = computed(() => !!replacementTask.value && canPause(replacementTask.value))
 const replacing = computed(() => canPauseReplacement.value || replacementTask.value?.status === 'saving')
-const categoryNavStore = useCategoryNavStore()
-
-const folderAccessContext = computed(() => {
-  const fk = props.payload?.folderKey?.trim()
-  if (!fk) return null
-  return lookupGalleryFolder(categoryNavStore.doc, fk)
-})
-
-const folderAccessHint = computed(() => {
-  const ctx = folderAccessContext.value
-  if (!ctx) return ''
-  return folderAccessPolicyHint(effectiveFolderAccessPolicy(ctx.major, ctx.sub))
-})
-
-const folderRequiresViewKey = computed(() => {
-  const ctx = folderAccessContext.value
-  if (!ctx) return false
-  return folderResourceRequiresViewKey(ctx.major, ctx.sub)
-})
-
-const shareableShortLinkPreview = computed(() => {
-  const preview = shortLinkPreview.value
-  if (!preview) return ''
-  const fk = props.payload?.folderKey?.trim() ?? ''
-  const viewKey = folderRequiresViewKey.value && fk ? getGalleryViewGrant(fk) : ''
-  return buildShareableResourceUrl(preview, {
-    requiresViewKey: folderRequiresViewKey.value,
-    viewKey,
-  })
-})
+const shareOpen = ref(false)
 
 const activeTab = ref<EditTab>('basic')
 const editingCrop = computed(() => activeTab.value === 'crop')
@@ -1411,7 +1365,6 @@ const previewMediaKind = computed((): GalleryMediaKind => {
   return fromSource
 })
 const isImage = computed(() => !!props.payload && previewMediaKind.value === 'image')
-const supportsThumbnail = computed(() => isImage.value || previewMediaKind.value === 'video')
 const previewKindLabel = computed(() => galleryMediaKindLabel(previewMediaKind.value))
 const format = computed(() => (props.payload ? resourceFormat(props.payload) : ''))
 const previewFormatLabel = computed(() => format.value.toUpperCase() || '—')
@@ -1475,17 +1428,7 @@ const originalAbsoluteUrl = computed(() => {
   return toAbsoluteResourceUrl(p?.originalUrl?.trim() || p?.fullSrc?.trim() || '')
 })
 
-const thumbnailAbsoluteUrl = computed(() => {
-  const p = props.payload
-  if (!p) return ''
-  return toAbsoluteResourceUrl(resolveEditorThumbnailUrl(p))
-})
-
-const linkNameExt = computed(() => {
-  const fromOriginal = linkNameExtension(props.payload?.originalUrl || props.payload?.fullSrc || '')
-  if (fromOriginal) return fromOriginal
-  return linkNameExtension(props.payload?.linkName || '') || '.jpg'
-})
+const linkNameExt = computed(() => props.payload ? resourceLinkExtension(props.payload) : '')
 
 const allSizePresets = computed(() => [...IMAGE_PRESETS, ...customPresets.value])
 
@@ -1667,12 +1610,6 @@ function onGuideLinePointerDown(event: PointerEvent, guide: RulerGuide) {
   beginRulerGuideDrag(guide.id, guide.axis, event.pointerId)
 }
 
-const shortLinkPreview = computed(() => {
-  const alias = linkStemModel.value.trim()
-  if (!alias) return ''
-  return buildShortLinkPreview(alias)
-})
-
 const allTagOptions = computed(() => {
   const set = new Set<string>()
   GALLERY_TAG_OPTIONS.forEach((o) => set.add(o.label))
@@ -1711,14 +1648,7 @@ const hasContentChanges = computed(() => {
 const aliasChanged = computed(
   () => !!props.payload && linkStemModel.value.trim() !== resolveLinkStem(props.payload).trim(),
 )
-const aliasError = computed(() => {
-  if (!aliasChanged.value) return ''
-  const value = linkStemModel.value.trim()
-  if (!value) return '请输入短链接别名'
-  if (value === '.' || value === '..' || /[\/\\\u0000-\u001f]/.test(value))
-    return '别名不能包含路径或控制字符'
-  return ''
-})
+const aliasError = computed(() => aliasChanged.value ? validateLinkAlias(linkStemModel.value) : '')
 const hasPendingChanges = computed(() => {
   const p = props.payload
   if (!p) return false
@@ -1758,13 +1688,7 @@ const infoRows = computed((): InfoRow[] => {
     { label: '画廊', value: p?.categoryName?.trim() || p?.folderKey || '—' },
     { label: '上传时间', value: formatDate(p?.uploadedAt) },
     { label: '更新时间', value: formatDate(p?.updatedAt) },
-    { label: '原版链接', value: originalAbsoluteUrl.value, copyable: true },
   ]
-  if (canRevertEdited.value && p)
-    rows.push({ label: '编辑版链接', value: toAbsoluteResourceUrl(p.fullSrc), copyable: true })
-  if (supportsThumbnail.value && p?.thumbSrc && p.thumbSrc !== p.fullSrc) {
-    rows.push({ label: '缩略图链接', value: thumbnailAbsoluteUrl.value, copyable: true })
-  }
   return rows
 })
 
@@ -1843,13 +1767,13 @@ function confirmAction() {
     emit('transfer', transferTargetFolderKey.value)
 }
 function emitClose() {
-  if (busy.value && !canPauseReplacement.value) return
+  if (shareOpen.value || (busy.value && !canPauseReplacement.value)) return
   if (confirmation.value) cancelConfirm()
   else if (hasPendingChanges.value) ask('discard')
   else emit('close')
 }
 function onShortcut(e: KeyboardEvent) {
-  if (!props.open || e.isComposing || e.defaultPrevented) return
+  if (!props.open || shareOpen.value || e.isComposing || e.defaultPrevented) return
   const panel = (confirmation.value ? confirmBody.value : dialogRoot.value)?.closest<HTMLElement>(
     '[role="dialog"]',
   )
@@ -1904,6 +1828,7 @@ function currentReplacementDraft(): ReplacementDraft {
 }
 
 function resetForm() {
+  shareOpen.value = false
   cropSelection.value = 'image'
   activeTab.value = replacementTask.value ? 'files' : 'basic'
   const draft = replacement.value?.draft
@@ -1944,24 +1869,6 @@ async function copyInfoValue(raw: string) {
   if (!text || text === '—') return
   const ok = await copyTextToClipboard(text)
   messageStore.show(ok ? '已复制到剪贴板' : '复制失败', ok ? 'success' : 'error')
-}
-
-async function copyShareableShortLink() {
-  const url = shareableShortLinkPreview.value.trim()
-  if (!url) return
-  const ok = await copyTextToClipboard(url)
-  if (!ok) {
-    messageStore.show('复制失败', 'error')
-    return
-  }
-  const fk = props.payload?.folderKey?.trim() ?? ''
-  const needsKey = folderRequiresViewKey.value
-  const hasGrant = needsKey && fk ? Boolean(getGalleryViewGrant(fk)) : true
-  if (needsKey && !hasGrant) {
-    messageStore.show('链接已复制；加密相册需在链接后加 ?k=查看密码', 'success')
-    return
-  }
-  messageStore.show('链接已复制', 'success')
 }
 
 function markEditHistory() {
@@ -2369,6 +2276,7 @@ function requestSave() {
     return
   if (aliasError.value) {
     activeTab.value = 'basic'
+    shareOpen.value = true
     return
   }
   if (replacementTask.value?.stale) return
@@ -2956,38 +2864,7 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
   background: #f0f0f1;
   color: #161616;
 }
-.alias-link {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  text-align: left;
-  font:
-    11px/1.5 ui-monospace,
-    Consolas,
-    monospace;
-  color: #676767;
-  padding: 8px 0 2px;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  span {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  img {
-    opacity: 0.6;
-  }
-  &:hover {
-    color: #111;
-    img {
-      opacity: 1;
-    }
-  }
-}
+.edit-share { margin-left: auto; }
 .file-controls {
   display: grid;
   gap: 12px;

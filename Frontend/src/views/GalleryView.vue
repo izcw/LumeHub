@@ -66,6 +66,7 @@
         @edit="openItemEdit"
         @view="handleCardView"
         @download="handleItemDownload"
+        @share="openItemShare"
         @copy-link="handleItemCopyLink"
         @aspect-hw="updateItemMasonryAspectHW"
         @toggle="togglePageSizeMenu"
@@ -94,6 +95,7 @@
       v-model:visible="viewerVisible"
       :images="viewerImages"
       :preview-src="viewerToolbarItem?.src"
+      :file-size="viewerToolbarItem?.fileSize"
       :live-video-urls="viewerLiveVideoUrls"
       :item-ids="viewerImageItemIds"
       :initial-index="viewerInitialIndex"
@@ -103,8 +105,8 @@
       :slide-direction="viewerSlideDirection"
       :skip-exit-animation="viewerSkipExit"
       :toolbar-pinned="viewerToolbarPinned"
-      :adjacent-prev-src="viewerAdjacentPrevSrc"
-      :adjacent-next-src="viewerAdjacentNextSrc"
+      :adjacent-prev="viewerAdjacentPrev"
+      :adjacent-next="viewerAdjacentNext"
       @edge-navigate="handleViewerNavigate"
       @close="handleViewerClose"
     >
@@ -117,6 +119,7 @@
           @transfer="openItemTransfer(viewerToolbarItem)"
           @edit="openItemEdit(viewerToolbarItem)"
           @download="handleItemDownload(viewerToolbarItem)"
+          @share="openItemShare(viewerToolbarItem)"
           @copy-link="handleItemCopyLink(viewerToolbarItem)"
           @pin-change="viewerToolbarPinned = $event"
         />
@@ -125,7 +128,7 @@
 
     <VideoViewer
       v-model:visible="videoViewerVisible"
-      :suspended="editDialogOpen"
+      :suspended="editDialogOpen || !!sharePayload"
       :videos="videoViewerUrls"
       :item-ids="videoViewerItemIds"
       :initial-index="videoViewerInitialIndex"
@@ -146,6 +149,7 @@
           @transfer="openItemTransfer(viewerToolbarItem)"
           @edit="openItemEdit(viewerToolbarItem)"
           @download="handleItemDownload(viewerToolbarItem)"
+          @share="openItemShare(viewerToolbarItem)"
           @copy-link="handleItemCopyLink(viewerToolbarItem)"
           @pin-change="viewerToolbarPinned = $event"
         />
@@ -154,12 +158,14 @@
 
     <FileDetailViewer
       :open="fileDetailOpen"
+      :suspended="editDialogOpen || !!sharePayload"
       :payload="fileDetailPayload"
       :nav-current="viewerNavCurrent"
       :nav-total="viewerNavTotal"
       :toolbar-pinned="viewerToolbarPinned"
       @close="closeFileDetail"
       @download="handleFileDetailDownload"
+      @share="viewerToolbarItem && openItemShare(viewerToolbarItem)"
       @copy-link="handleFileDetailCopyLink"
       @navigate="handleViewerNavigate"
     >
@@ -172,11 +178,21 @@
           @transfer="openItemTransfer(viewerToolbarItem)"
           @edit="openItemEdit(viewerToolbarItem)"
           @download="handleItemDownload(viewerToolbarItem)"
+          @share="openItemShare(viewerToolbarItem)"
           @copy-link="handleItemCopyLink(viewerToolbarItem)"
           @pin-change="viewerToolbarPinned = $event"
         />
       </template>
     </FileDetailViewer>
+
+    <GalleryShareDialog
+      v-if="sharePayload"
+      :payload="sharePayload"
+      :editable="showGalleryAdminActions"
+      :z-index="galleryDialogZIndex"
+      @saved="handleAliasSaved"
+      @close="closeItemShare"
+    />
 
     <GalleryItemEditDialog
       v-if="editDialogOpen"
@@ -206,6 +222,7 @@ import { VIEWER_Z } from '@/components/viewers/shared/viewerLayers'
 import { useGalleryViewState } from '@/views/gallery/composables'
 import reduceIcon from '@/assets/icon/reduce.svg'
 
+const GalleryShareDialog = defineAsyncComponent(() => import('@/components/gallery/GalleryShareDialog.vue'))
 const GalleryItemEditDialog = defineAsyncComponent(() => import('@/components/gallery/GalleryItemEditDialog.vue'))
 const ImageViewer = defineAsyncComponent(() => import('@/components/viewers/ImageViewer.vue'))
 const VideoViewer = defineAsyncComponent(() => import('@/components/viewers/VideoViewer.vue'))
@@ -251,6 +268,10 @@ const {
   handleItemDelete,
   openItemTransfer,
   openItemEdit,
+  sharePayload,
+  openItemShare,
+  closeItemShare,
+  handleAliasSaved,
   handleCardView,
   handleItemDownload,
   handleItemCopyLink,
@@ -294,8 +315,8 @@ const {
   viewerNavCurrent,
   viewerNavTotal,
   viewerToolbarItem,
-  viewerAdjacentPrevSrc,
-  viewerAdjacentNextSrc,
+  viewerAdjacentPrev,
+  viewerAdjacentNext,
   canTransferGalleryItem,
   viewerSlideDirection,
   viewerSkipExit,

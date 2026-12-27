@@ -45,6 +45,27 @@ export function linkNameExtension(name: string): string {
   return dot >= 0 ? base.slice(dot).toLowerCase() : ''
 }
 
+/** 去掉本页的版本号和临时访问凭证，复制时再读取有效的查看授权。 */
+export function resourceLinkForDisplay(raw: string): string {
+  const absolute = toAbsoluteResourceUrl(raw)
+  if (!absolute) return ''
+  const url = new URL(absolute)
+  for (const key of ['_t', 'vg', 'vp', 'k']) url.searchParams.delete(key)
+  return url.href
+}
+
+export function validateLinkAlias(alias: string): string {
+  const name = alias.trim()
+  if (!name) return '请输入短链接别名'
+  if (name === '.' || name === '..' || /[\/\\\u0000-\u001f\u007f-\u009f]/.test(name))
+    return '别名不能包含路径或控制字符'
+  return ''
+}
+
+export function resourceLinkExtension(item: { originalUrl?: string; fullSrc: string; linkName?: string }) {
+  return linkNameExtension(item.originalUrl || item.fullSrc) || linkNameExtension(item.linkName || '')
+}
+
 /** 全局短链预览：http://host/resource/{stem} */
 export function buildShortLinkPreview(stem: string): string {
   const alias = stem.trim()

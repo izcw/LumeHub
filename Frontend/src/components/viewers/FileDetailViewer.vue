@@ -24,22 +24,14 @@
       <div class="file-detail__grid">
         <div v-for="row in detailRows" :key="row.label" class="file-detail__row">
           <span class="file-detail__label">{{ row.label }}</span>
-          <button
-            v-if="row.copyable"
-            type="button"
-            class="file-detail__value file-detail__value--copy"
-            :title="row.value"
-            @click="copyValue(row.value)"
-          >
-            {{ row.value }}
-          </button>
-          <span v-else class="file-detail__value" :title="row.value">{{ row.value }}</span>
+          <span class="file-detail__value" :title="row.value">{{ row.value }}</span>
         </div>
       </div>
 
       <div class="file-detail__actions">
         <Button native-type="button" @click="openFile">打开文件</Button>
         <Button type="info" native-type="button" @click="emit('download')">下载</Button>
+        <Button type="info" native-type="button" @click="emit('share')">分享</Button>
         <Button type="info" native-type="button" @click="emit('copy-link')">复制链接</Button>
       </div>
     </div>
@@ -81,13 +73,9 @@ import ViewerChrome from './shared/ViewerChrome.vue'
 import { useViewerEdgeNav } from './shared/useViewerEdgeNav'
 import { galleryExtFromUrl, galleryMediaKindFromUrl, galleryMediaKindLabel } from '@/utils/galleryMedia'
 import { formatFileSize } from '@/utils/formatFileSize'
-import { copyTextToClipboard } from '@/utils/clipboard'
-import { buildShortLinkPreview, linkNameStem, toAbsoluteResourceUrl } from '@/utils/resourceUrl'
-import { useMessageStore } from '@/stores/message'
 
 export type GalleryFileDetailPayload = {
   fullSrc: string
-  originalUrl?: string
   shortUrl?: string
   linkName?: string
   title?: string
@@ -106,6 +94,7 @@ const props = withDefaults(
     navCurrent?: number
     navTotal?: number
     /** 工具栏交互中（如删除确认）时保持底部工具栏可见 */
+    suspended?: boolean
     toolbarPinned?: boolean
   }>(),
   {
@@ -116,11 +105,11 @@ const props = withDefaults(
 const emit = defineEmits<{
   close: []
   download: []
+  share: []
   'copy-link': []
   navigate: [direction: 'prev' | 'next']
 }>()
 
-const messageStore = useMessageStore()
 const { showPrevNav, showNextNav, showBottomBar, onViewerMouseMove, onViewerMouseLeave } =
   useViewerEdgeNav()
 const toolbarPinned = computed(() => props.toolbarPinned === true)
@@ -148,7 +137,7 @@ function onNavLayerMouseMove(event: MouseEvent) {
 }
 
 function onWheel(event: WheelEvent) {
-  if (!props.open || !navEligible.value) return
+  if (!props.open || props.suspended || !navEligible.value) return
   event.preventDefault()
   wheelDeltaAccum += event.deltaY
   if (Math.abs(wheelDeltaAccum) < WHEEL_TRIGGER_DELTA) return
@@ -158,7 +147,7 @@ function onWheel(event: WheelEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (!props.open || !navEligible.value) return
+  if (!props.open || props.suspended || !navEligible.value) return
   if (e.key === 'ArrowLeft') emitNavigate('prev')
   else if (e.key === 'ArrowRight') emitNavigate('next')
 }
@@ -201,19 +190,13 @@ const detailRows = computed(() => {
   if (!p) return []
   const fmt = (p.format || galleryExtFromUrl(p.fullSrc)).toUpperCase() || '—'
   const kind = p.mediaKind || galleryMediaKindFromUrl(p.fullSrc)
-  const original = toAbsoluteResourceUrl(p.originalUrl || p.fullSrc)
-  const short =
-    (p.shortUrl ? toAbsoluteResourceUrl(p.shortUrl) : '') ||
-    (p.linkName ? buildShortLinkPreview(linkNameStem(p.linkName)) : '')
   return [
-    { label: '分类', value: p.categoryName?.trim() || '—', copyable: false },
-    { label: '类型', value: galleryMediaKindLabel(kind), copyable: false },
-    { label: '格式', value: fmt, copyable: false },
-    { label: '大小', value: formatFileSize(p.fileSize), copyable: false },
-    { label: '上传时间', value: formatDate(p.uploadedAt), copyable: false },
-    { label: '更新时间', value: formatDate(p.updatedAt), copyable: false },
-    { label: '原版链接', value: original || '—', copyable: original !== '—' && original !== '' },
-    { label: '短链接', value: short || '—', copyable: short !== '—' && short !== '' },
+    { label: '分类', value: p.categoryName?.trim() || '—' },
+    { label: '类型', value: galleryMediaKindLabel(kind) },
+    { label: '格式', value: fmt },
+    { label: '大小', value: formatFileSize(p.fileSize) },
+    { label: '上传时间', value: formatDate(p.uploadedAt) },
+    { label: '更新时间', value: formatDate(p.updatedAt) },
   ]
 })
 
@@ -225,11 +208,6 @@ function openFile() {
   const url = props.payload?.fullSrc?.trim()
   if (!url) return
   window.open(url, '_blank', 'noopener,noreferrer')
-}
-
-async function copyValue(value: string) {
-  const ok = await copyTextToClipboard(value)
-  messageStore.show(ok ? '已复制' : '复制失败', ok ? 'success' : 'error')
 }
 </script>
 
@@ -270,19 +248,9 @@ async function copyValue(value: string) {
   word-break: break-all;
 }
 
-.file-detail__value--copy {
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-
-  &:hover {
-    color: #000;
-  }
-}
-
 .file-detail__actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 16px;
 }
