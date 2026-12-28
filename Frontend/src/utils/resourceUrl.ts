@@ -78,8 +78,9 @@ export function appendViewKeyParam(rawURL: string, viewKey: string): string {
   const url = rawURL.trim()
   const key = viewKey.trim()
   if (!url || !key) return url
-  const base = url.split('?')[0] ?? url
-  return `${base}?k=${encodeURIComponent(key)}`
+  const target = new URL(resourceLinkForDisplay(url))
+  target.searchParams.set('k', key)
+  return target.href
 }
 
 /** 生成可分享的绝对资源链接（加密相册在已有 viewKey 时自动附带 ?k=） */
@@ -91,7 +92,7 @@ export function buildShareableResourceUrl(
   if (!abs) return ''
   if (!opts?.requiresViewKey) return abs
   const key = opts.viewKey?.trim()
-  if (!key) return abs.split('?')[0] ?? abs
+  if (!key) return resourceLinkForDisplay(abs)
   return appendViewKeyParam(abs, key)
 }
 

@@ -110,7 +110,6 @@
         :aria-valuenow="progress"
       >
         <span :style="{ transform: 'scaleX(' + progress / 100 + ')' }" />
-        <small aria-hidden="true">{{ progress }}%</small>
       </div>
       <div v-else-if="failed" class="viewer-image-error" role="status">
         原图加载失败
@@ -1162,19 +1161,6 @@ watch(
     background: #000;
     transform-origin: left;
     transition: transform 80ms linear;
-  }
-
-  small {
-    position: absolute;
-    bottom: 6px;
-    left: max(10px, env(safe-area-inset-left, 0px));
-    padding: 0 4px;
-    border-radius: 4px;
-    color: #111;
-    background: rgb(255 255 255 / 90%);
-    font-size: 11px;
-    line-height: 16px;
-    font-variant-numeric: tabular-nums;
   }
 
   &[aria-valuenow='100'] {

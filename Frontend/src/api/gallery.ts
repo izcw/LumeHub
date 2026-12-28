@@ -141,6 +141,7 @@ export interface ResourceEditorInfo {
   office?: { runs: OfficeRun[]; next?: string }
   updatedAt: string
   mediaOutput?: string
+  mediaUnsupported?: boolean
   entries?: ArchiveEntry[]
 }
 export interface ResourceEdit {

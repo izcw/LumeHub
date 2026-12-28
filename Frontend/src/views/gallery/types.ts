@@ -9,6 +9,8 @@ export type LoadPageOpts = { scrollToWaterfall?: boolean; silent?: boolean }
 export type UploadTaskStatus = TransferStage | 'queued' | 'paused' | 'offline' | 'restoring' | 'waiting' | 'success' | 'error' | 'canceled'
 export type UploadTask = {
   id: string
+  queuedAt?: number
+  uploadedAt?: number
   folder: string
   name: string
   loaded: number

@@ -168,9 +168,17 @@ func (s *Store) ActiveItem(folder, id string) (model.Item, bool) {
 	return cloneItem(c.items[index]), true
 }
 
+type ResourceLookup int
+
+const (
+	ResourcePath ResourceLookup = iota
+	PublishedAlias
+	OriginalAlias
+)
+
 // Only indexed files can be served. Files kept on disk for recovery are not
 // public resources and must never fall through to a static file server.
-func (s *Store) ActiveResource(folder, raw string, aliasOnly bool) (string, string, bool) {
+func (s *Store) ActiveResource(folder, raw string, lookup ResourceLookup) (string, string, bool) {
 	key := strings.ToLower(strings.Trim(filepath.ToSlash(strings.TrimSpace(raw)), "/"))
 	if key == "" || strings.Contains(key, "\\") || !filepath.IsLocal(key) {
 		return "", "", false
@@ -183,13 +191,16 @@ func (s *Store) ActiveResource(folder, raw string, aliasOnly bool) (string, stri
 	}
 	c.index()
 	entry, found := c.files[key]
-	if aliasOnly || !found {
+	if lookup != ResourcePath || !found {
 		i, ok := c.aliases[key]
 		if !ok {
 			s.mu.Unlock()
 			return "", "", false
 		}
 		entry = resourceEntry{i, itemDisplayResourceRel(c.items[i])}
+		if lookup == OriginalAlias {
+			entry.path = itemCanonicalResourceRel(c.items[i])
+		}
 	}
 	revision := c.items[entry.index].UpdatedAt
 	s.mu.Unlock()

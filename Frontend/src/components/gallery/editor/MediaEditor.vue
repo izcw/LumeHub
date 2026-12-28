@@ -317,8 +317,11 @@ function build(): ResourceEdit {
 onMounted(async () => {
   metadata()
   try {
-    output.value = (await fetchResourceEditorInfo(props.payload, request.signal)).mediaOutput ?? ''
-    if (!output.value) status.value = '服务器未提供 FFmpeg，暂时无法剪辑'
+    const info = await fetchResourceEditorInfo(props.payload, request.signal)
+    output.value = info.mediaOutput ?? ''
+    if (!output.value) status.value = info.mediaUnsupported
+      ? '当前格式暂不支持剪辑'
+      : '服务器无法运行 FFmpeg，请检查安装路径和执行权限'
   } catch (e) {
     if (!request.signal.aborted) status.value = editError(e, '暂时无法加载剪辑工具')
   }

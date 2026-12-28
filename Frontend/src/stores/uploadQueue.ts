@@ -29,6 +29,7 @@ export type ReplacementDraft = {
 
 type ResumeRecord = {
   id: string
+  queuedAt?: number
   owner: string
   folder: string
   main: string
@@ -158,10 +159,12 @@ function percent(loaded: number, total: number) {
 }
 
 function makeEntry(record: ResumeRecord, batch?: LivePhotoUploadBatch): Entry {
+  // touched changes on every checkpoint. Keep the original enqueue time across retries.
+  if (batch) record.queuedAt = record.touched
   const total = record.size + (record.motionSize ?? 0)
   const loaded = Math.min(record.confirmed || 0, total)
   const task = reactive<UploadTask>({
-    id: record.id, folder: record.folder,
+    id: record.id, folder: record.folder, queuedAt: record.queuedAt,
     name: record.motion ? record.main + ' + 实况' : record.main,
     total, loaded, confirmed: loaded, progress: percent(loaded, total),
     status: !batch ? 'restoring' : navigator.onLine ? 'queued' : 'offline',
@@ -318,6 +321,8 @@ export const useUploadQueue = defineStore('uploadQueue', () => {
         },
       })
       if (entries.get(task.id) !== entry) return
+      const uploadedAt = Date.parse(item.uploadedAt ?? '')
+      task.uploadedAt = Number.isFinite(uploadedAt) ? uploadedAt : Date.now()
       task.status = 'success'
       task.progress = 100
       task.loaded = task.confirmed = task.total

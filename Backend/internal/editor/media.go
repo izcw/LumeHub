@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -40,12 +41,44 @@ var mediaTypes = map[string]mediaType{
 	".ogg": {"ogg", "m4a", false}, ".opus": {"ogg", "m4a", false}, ".oga": {"ogg", "m4a", false},
 }
 
+// An explicit path lets a service account use a private FFmpeg installation
+// without modifying the system PATH. Never search the upload or working directory.
+func ffmpegPath() (string, error) {
+	if configured := strings.TrimSpace(os.Getenv("LUMEHUB_FFMPEG")); configured != "" {
+		if !filepath.IsAbs(configured) {
+			return "", ErrMediaUnavailable
+		}
+		return exec.LookPath(configured)
+	}
+	if path, err := exec.LookPath("ffmpeg"); err == nil && filepath.IsAbs(path) {
+		return path, nil
+	}
+	var paths []string
+	if exe, err := os.Executable(); err == nil {
+		paths = append(paths, filepath.Join(filepath.Dir(exe), "bin", "ffmpeg"))
+	}
+	if runtime.GOOS == "linux" {
+		paths = append(paths, "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg", "/opt/ffmpeg/bin/ffmpeg", "/www/server/ffmpeg/bin/ffmpeg")
+	}
+	for _, candidate := range paths {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path, nil
+		}
+	}
+	return "", ErrMediaUnavailable
+}
+
+func SupportsMedia(name string) bool {
+	_, ok := mediaTypes[strings.ToLower(filepath.Ext(name))]
+	return ok
+}
+
 func MediaOutput(name string) string {
 	m, ok := mediaTypes[strings.ToLower(filepath.Ext(name))]
 	if !ok {
 		return ""
 	}
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	if _, err := ffmpegPath(); err != nil {
 		return ""
 	}
 	return m.output
@@ -55,7 +88,8 @@ func (c Clip) Render(ctx context.Context, src *os.File, dst string) error {
 	if !ok || filepath.Ext(dst) != "."+m.output || (!m.video && c.Mute) || c.Start < 0 || c.End <= c.Start || math.IsNaN(c.End-c.Start) || math.IsInf(c.End-c.Start, 0) {
 		return os.ErrInvalid
 	}
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	encoder, err := ffmpegPath()
+	if err != nil {
 		return ErrMediaUnavailable
 	}
 	select {
@@ -90,7 +124,7 @@ func (c Clip) Render(ctx context.Context, src *os.File, dst string) error {
 		}
 	}
 	args = append(args, "-abort_on", "empty_output", dst)
-	if err := exec.CommandContext(ctx, "ffmpeg", args...).Run(); err != nil {
+	if err := exec.CommandContext(ctx, encoder, args...).Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

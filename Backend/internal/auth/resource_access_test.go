@@ -92,3 +92,24 @@ func TestResourceDirGlobalShortLinkPolicies(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalAliasKeepsPublishedEdit(t *testing.T) {
+	dir := t.TempDir()
+	writePolicyFixture(t, dir, "lab", "photo", `{"categories":[{"id":1,"name":"Gallery","subcategories":[{"id":2,"name":"Lab","folderKey":"lab","public":true}]}]}`)
+	base := filepath.Join(dir, "resource", "lab")
+	if err := os.WriteFile(filepath.Join(base, "edited.jpg"), []byte("published"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	items := `{"items":[{"id":"id1","filename":"original/photo.jpg","linkName":"photo.jpg","editedFilename":"edited.jpg","useEdited":true}]}`
+	if err := os.WriteFile(filepath.Join(base, "items.json"), []byte(items), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := ResourceDir(New(config.DuoYu{}), store.New(dir), http.Dir(filepath.Join(dir, "resource")))
+	for url, want := range map[string]string{"/photo": "published", "/photo?original=1": "jpeg-bytes"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
+		if rec.Code != 200 || rec.Body.String() != want {
+			t.Fatalf("%s: got %d %s", url, rec.Code, rec.Body.String())
+		}
+	}
+}

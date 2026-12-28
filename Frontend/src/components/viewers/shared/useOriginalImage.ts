@@ -65,11 +65,16 @@ export function useOriginalImage() {
   const failed = ref(false)
   const progress = ref(0)
   const frames = shallowReactive(new Map<string, Frame>())
+  // Keep only versioned URL identities, never the decoded pixels or blobs.
+  const completed = new Set<string>()
   let selected = ''
   let controller: AbortController | undefined
+  let revealTimer: ReturnType<typeof setTimeout> | undefined
   let finishTimer: ReturnType<typeof setTimeout> | undefined
 
   function cancel() {
+    clearTimeout(revealTimer)
+    revealTimer = undefined
     clearTimeout(finishTimer)
     controller?.abort()
     controller = undefined
@@ -100,7 +105,10 @@ export function useOriginalImage() {
     selected = src
     if (frames.get(src)?.owned) return
     frames.set(src, { src: preview && preview !== src ? preview : '' })
-    showProgress.value = true
+    // Avoid flashing a bar for memory hits, revalidated files and fast downloads.
+    const reveal = () => { showProgress.value = true }
+    const previouslyLoaded = completed.has(src)
+    if (!previouslyLoaded) revealTimer = setTimeout(reveal, 180)
     controller = new AbortController()
     const { signal } = controller
     let objectUrl = ''
@@ -110,20 +118,26 @@ export function useOriginalImage() {
       // Leave those (and existing blob/data URLs) to the native image loader.
       if (url.origin === location.origin && /^https?:$/.test(url.protocol)) {
         const data = await downloadOriginal(url.href, signal, fileSize, percent => {
+          // Revalidation can be slow even when the file is cached. Only show
+          // progress again if an actual partial transfer continues long enough.
+          if (previouslyLoaded && !revealTimer && percent < 99)
+            revealTimer = setTimeout(reveal, 180)
           progress.value = Math.max(progress.value, percent)
         })
         if (signal.aborted) return
+        clearTimeout(revealTimer)
         objectUrl = URL.createObjectURL(data)
       }
       const display = objectUrl || src
       await decode(display, signal)
       if (signal.aborted) return
+      completed.add(src)
       frames.set(src, { src: display, owned: !!objectUrl })
       objectUrl = ''
       // Only report completion once the original is ready to replace the
       // thumbnail. Keep the last frame visible without delaying the image.
       progress.value = 100
-      finishTimer = setTimeout(() => { showProgress.value = false }, 280)
+      if (showProgress.value) finishTimer = setTimeout(() => { showProgress.value = false }, 280)
     } catch {
       if (!signal.aborted) {
         showProgress.value = false
@@ -131,7 +145,10 @@ export function useOriginalImage() {
       }
     } finally {
       if (objectUrl) URL.revokeObjectURL(objectUrl)
-      if (!signal.aborted) controller = undefined
+      if (!signal.aborted) {
+        clearTimeout(revealTimer)
+        controller = undefined
+      }
     }
   }
 

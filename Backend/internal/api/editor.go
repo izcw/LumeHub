@@ -15,10 +15,11 @@ import (
 )
 
 type editorInfo struct {
-	UpdatedAt   string             `json:"updatedAt"`
-	MediaOutput string             `json:"mediaOutput,omitempty"`
-	Entries     []editor.Entry     `json:"entries,omitempty"`
-	Office      *editor.OfficePage `json:"office,omitempty"`
+	MediaUnsupported bool               `json:"mediaUnsupported,omitempty"`
+	UpdatedAt        string             `json:"updatedAt"`
+	MediaOutput      string             `json:"mediaOutput,omitempty"`
+	Entries          []editor.Entry     `json:"entries,omitempty"`
+	Office           *editor.OfficePage `json:"office,omitempty"`
 }
 
 func (h *Handler) editorAccess(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -45,7 +46,7 @@ func (h *Handler) itemEditorInfo(w http.ResponseWriter, r *http.Request, key, id
 		return
 	}
 	defer src.Close()
-	info := editorInfo{UpdatedAt: it.UpdatedAt, MediaOutput: editor.MediaOutput(src.Name())}
+	info := editorInfo{UpdatedAt: it.UpdatedAt, MediaOutput: editor.MediaOutput(src.Name()), MediaUnsupported: !editor.SupportsMedia(src.Name())}
 	if editor.IsOffice(src.Name()) {
 		info.Office, err = editor.ReadOffice(r.Context(), src, r.URL.Query().Get("cursor"), r.URL.Query().Get("find"))
 		if err != nil {
@@ -100,6 +101,9 @@ func prepareEdit(r *http.Request, patch *store.PatchCategoryItemInput, src *os.F
 	}
 	patch.SaveAsEdited = true
 	if action.Clip != nil {
+		if !editor.SupportsMedia(src.Name()) {
+			return os.ErrInvalid
+		}
 		output := editor.MediaOutput(src.Name())
 		if output == "" {
 			return editor.ErrMediaUnavailable

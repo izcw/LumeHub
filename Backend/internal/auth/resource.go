@@ -31,7 +31,7 @@ func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler
 		// 全局短链：/resource/{stem}（不含一级/二级目录）
 		if len(segs) == 1 {
 			if _, _, isFolder := st.LookupFolderInCategories(segs[0]); !isFolder {
-				if fk, rel, rev, ok := resolveGlobalLinkStem(st, segs[0]); ok {
+				if fk, rel, rev, ok := resolveGlobalLinkStem(st, segs[0], r.URL.Query().Get("original") == "1"); ok {
 					if !allowResourceAccess(m, st, r, w, fk) {
 						return
 					}
@@ -67,7 +67,7 @@ func ResourceDir(m *Manager, st *store.Store, root http.FileSystem) http.Handler
 			return
 		}
 
-		rel, rev, active := st.ActiveResource(fk, strings.Join(tail, "/"), false)
+		rel, rev, active := st.ActiveResource(fk, strings.Join(tail, "/"), store.ResourcePath)
 		if !active {
 			http.NotFound(w, r)
 			return
@@ -129,7 +129,11 @@ func serveResourcePath(w http.ResponseWriter, r *http.Request, root http.FileSys
 	http.ServeContent(w, r, info.Name(), time.Time{}, file)
 }
 
-func resolveGlobalLinkStem(st *store.Store, alias string) (folderKey, rel, revision string, ok bool) {
+func resolveGlobalLinkStem(st *store.Store, alias string, original bool) (folderKey, rel, revision string, ok bool) {
+	lookup := store.PublishedAlias
+	if original {
+		lookup = store.OriginalAlias
+	}
 	doc, err := st.ReadCategories()
 	if err != nil {
 		return "", "", "", false
@@ -140,7 +144,7 @@ func resolveGlobalLinkStem(st *store.Store, alias string) (folderKey, rel, revis
 			if fk == "" {
 				continue
 			}
-			if rel, rev, ok := st.ActiveResource(fk, alias, true); ok {
+			if rel, rev, ok := st.ActiveResource(fk, alias, lookup); ok {
 				return fk, rel, rev, true
 			}
 		}
@@ -149,7 +153,7 @@ func resolveGlobalLinkStem(st *store.Store, alias string) (folderKey, rel, revis
 }
 
 func rewriteResourcePathByAlias(st *store.Store, folderKey string, tail []string) (string, bool) {
-	rel, _, ok := st.ActiveResource(folderKey, strings.Join(tail, "/"), false)
+	rel, _, ok := st.ActiveResource(folderKey, strings.Join(tail, "/"), store.ResourcePath)
 	if !ok {
 		return "", false
 	}

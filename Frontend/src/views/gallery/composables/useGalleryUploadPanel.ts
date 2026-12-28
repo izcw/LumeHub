@@ -3,6 +3,7 @@ import { useUploadQueue } from '@/stores/uploadQueue'
 
 const UPLOAD_PANEL_COLLAPSED_SIZE = 44
 const UPLOAD_PANEL_GAP = 16
+export const UPLOAD_TASK_HEIGHT = 94
 
 export function useGalleryUploadPanel(options: {
   folderKey: () => string
@@ -29,7 +30,7 @@ export function useGalleryUploadPanel(options: {
   }
   function uploadPanelCurrentHeight() {
     if (uploadPanelCollapsed.value) return UPLOAD_PANEL_COLLAPSED_SIZE
-    const ideal = queue.tasks.length ? 156 + Math.min(queue.tasks.length, 5) * 76 : 164
+    const ideal = queue.tasks.length ? 156 + Math.min(queue.tasks.length, 5) * UPLOAD_TASK_HEIGHT : 164
     return Math.min(ideal, Math.max(140, viewport.value.h - 2 * UPLOAD_PANEL_GAP - 20))
   }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -58,10 +59,39 @@ func TestClip(t *testing.T) {
 }
 
 func TestClipAvailability(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+	t.Setenv("LUMEHUB_FFMPEG", filepath.Join(t.TempDir(), "missing"))
 	for _, name := range []string{"test.mp4", "s.wav", "p.m3u8", "doc.docx"} {
 		if MediaOutput(name) != "" {
 			t.Errorf("Unexpected encoder for %s", name)
 		}
+	}
+}
+
+func TestClipVideoWithServicePath(t *testing.T) {
+	path, err := ffmpegPath()
+	if err != nil {
+		t.Skip("FFmpeg not installed")
+	}
+	t.Setenv("LUMEHUB_FFMPEG", path)
+	t.Setenv("PATH", t.TempDir())
+	if MediaOutput("clip.MP4") != "mp4" || SupportsMedia("clip.docx") {
+		t.Fatal("incorrect video availability")
+	}
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "in.mp4"), filepath.Join(dir, "out.mp4")
+	if b, err := exec.Command(path, "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=25:d=2", "-c:v", "mpeg4", src).CombinedOutput(); err != nil {
+		t.Fatalf("source: %s %v", b, err)
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := (Clip{Start: 0.4, End: 1.4, Mute: true}).Render(context.Background(), f, dst); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(path, "-loglevel", "error", "-i", dst, "-map", "0:v:0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").Output()
+	if err != nil || len(out) != 25*160*90*3/2 {
+		t.Fatalf("expected 25 frames, got %d bytes, %v", len(out), err)
 	}
 }

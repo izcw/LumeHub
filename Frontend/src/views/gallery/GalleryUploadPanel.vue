@@ -52,6 +52,10 @@
                   </div>
                 </div>
                 <UploadTaskProgress :task="task" />
+                <div class="task-time">
+                  {{ task.uploadedAt ? '上传时间' : '添加时间' }}
+                  <time>{{ formatTime(task.uploadedAt ?? task.queuedAt) }}</time>
+                </div>
               </div>
             </div>
           </div>
@@ -73,6 +77,7 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { canPause, useUploadQueue } from '@/stores/uploadQueue'
 import UploadTaskProgress from '@/components/gallery/UploadTaskProgress.vue'
+import { UPLOAD_TASK_HEIGHT as rowHeight } from './composables/useGalleryUploadPanel'
 
 defineProps<{
   siteFileDragActive: boolean
@@ -112,7 +117,14 @@ const summary = computed(() => {
 })
 
 // Only mount rows near the scroll position. The queue itself has no count limit.
-const rowHeight = 76
+const rowSize = rowHeight + 'px'
+const formatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+function formatTime(value?: number) {
+  return value && Number.isFinite(new Date(value).getTime()) ? formatter.format(value).replaceAll('/', '-') : '—'
+}
 const scrollTop = ref(0)
 const start = computed(() => Math.max(0, Math.floor(scrollTop.value / rowHeight) - 2))
 const visibleTasks = computed(() => tasks.value.slice(start.value, start.value + 10))
@@ -202,11 +214,15 @@ function onFileSelected(event: Event) {
 .upload-float-panel__tasks { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; border-block: 1px solid #eee; }
 .upload-window { position: absolute; inset: 0 0 auto; }
 .upload-float-panel__task {
-  padding: 6px 16px; height: 76px; box-sizing: border-box; border-bottom: 1px solid #f2f2f3;
+  padding: 6px 16px; height: v-bind(rowSize); box-sizing: border-box; border-bottom: 1px solid #f2f2f3;
   &[data-status='error'] { color: #ac3125; }
   &[data-status='canceled'] { opacity: .56; }
 }
 .task-line { justify-content: space-between; gap: 8px; height: 31px; }
+.task-time {
+  display: flex; gap: 6px; font-size: 11px; color: #75757b; line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
 .task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-name { font-weight: 500; }
 .task-actions { gap: 4px; font-size: 12px; button { padding: 6px; min-height: 30px; } }

@@ -78,6 +78,9 @@
 
     <Footer />
 
+    <BackToTop v-if="!showUploadFloatingPanel || uploadPanelCollapsed"
+      :class="{ 'above-upload': showUploadFloatingPanel }" />
+
     <GalleryUploadPanel
       :site-file-drag-active="siteFileDragActive"
       :visible="showUploadFloatingPanel"
@@ -211,6 +214,7 @@
 
 <script setup lang="ts">
 import { defineAsyncComponent, ref, toRef, watch, computed } from 'vue'
+import BackToTop from '@/components/gallery/BackToTop.vue'
 import Header from '@/layout/header.vue'
 import Footer from '@/layout/footer.vue'
 import GalleryEmptyStates from '@/views/gallery/GalleryEmptyStates.vue'
