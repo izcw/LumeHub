@@ -161,20 +161,19 @@
       </template>
     </VideoViewer>
 
-    <FileDetailViewer
-      :open="fileDetailOpen"
-      v-model:preview="filePreviewOpen"
-      :suspended="editDialogOpen || !!sharePayload"
-      :payload="fileDetailPayload"
-      :can-edit="showGalleryAdminActions && !!viewerToolbarItem"
-      :nav-current="viewerNavCurrent"
-      :nav-total="viewerNavTotal"
-      :toolbar-pinned="viewerToolbarPinned"
-      @close="closeFileDetail"
-      @edit="viewerToolbarItem && openItemEdit(viewerToolbarItem)"
-      @download="handleFileDetailDownload"
-      @share="viewerToolbarItem && openItemShare(viewerToolbarItem)"
-      @copy-link="handleFileDetailCopyLink"
+    <DocumentPreview
+      v-if="filePreviewOpen && viewerToolbarItem"
+      :key="viewerToolbarItem.fullSrc"
+      :src="viewerToolbarItem.fullSrc"
+      :name="viewerToolbarItem.linkName || viewerToolbarItem.title || ''"
+      :uploaded-at="viewerToolbarItem.uploadedAt"
+      :updated-at="viewerToolbarItem.updatedAt"
+      :can-edit="showGalleryAdminActions"
+      :suspended="editDialogOpen || !!sharePayload || transferDialogOpen || viewerToolbarPinned"
+      :current="viewerNavCurrent"
+      :total="viewerNavTotal"
+      @close="closeFilePreview"
+      @edit="openItemEdit(viewerToolbarItem)"
       @navigate="handleViewerNavigate"
     >
       <template v-if="viewerToolbarItem" #toolbar>
@@ -182,7 +181,7 @@
           :item="viewerToolbarItem"
           :show-admin-actions="showGalleryAdminActions"
           :show-transfer="canTransferGalleryItem(viewerToolbarItem)"
-          @view="filePreviewOpen = true"
+          hide-view
           @delete="handleItemDelete(viewerToolbarItem)"
           @transfer="openItemTransfer(viewerToolbarItem)"
           @edit="openItemEdit(viewerToolbarItem)"
@@ -192,7 +191,7 @@
           @pin-change="viewerToolbarPinned = $event"
         />
       </template>
-    </FileDetailViewer>
+    </DocumentPreview>
 
     <GalleryShareDialog
       v-if="sharePayload"
@@ -227,12 +226,12 @@ import Footer from '@/layout/footer.vue'
 import GalleryEmptyStates from '@/views/gallery/GalleryEmptyStates.vue'
 import GalleryStage from '@/views/gallery/GalleryStage.vue'
 import GalleryUploadPanel from '@/views/gallery/GalleryUploadPanel.vue'
-import { FileDetailViewer } from '@/components/viewers'
 import GalleryViewerToolbar from '@/views/gallery/GalleryViewerToolbar.vue'
 import { VIEWER_Z } from '@/components/viewers/shared/viewerLayers'
 import { useGalleryViewState } from '@/views/gallery/composables'
 import reduceIcon from '@/assets/icon/reduce.svg'
 
+const DocumentPreview = defineAsyncComponent(() => import('@/components/viewers/DocumentPreview.vue'))
 const GalleryShareDialog = defineAsyncComponent(() => import('@/components/gallery/GalleryShareDialog.vue'))
 const GalleryItemEditDialog = defineAsyncComponent(() => import('@/components/gallery/GalleryItemEditDialog.vue'))
 const ImageViewer = defineAsyncComponent(() => import('@/components/viewers/ImageViewer.vue'))
@@ -323,8 +322,6 @@ const {
   videoViewerItemIds,
   videoViewerInitialIndex,
   filePreviewOpen,
-  fileDetailOpen,
-  fileDetailPayload,
   viewerNavCurrent,
   viewerNavTotal,
   viewerToolbarItem,
@@ -349,21 +346,19 @@ const {
   transferSubmitting,
   closeItemTransfer,
   handleItemTransferConfirm,
-  closeFileDetail,
-  handleFileDetailDownload,
-  handleFileDetailCopyLink,
+  closeFilePreview,
   passwordDialogInput,
   passwordDialogError,
   submitFolderPassword,
 } = useGalleryViewState(toRef(props, 'folderKey'))
 
 const galleryDialogZIndex = computed(() =>
-  viewerVisible.value || videoViewerVisible.value || fileDetailOpen.value
+  viewerVisible.value || videoViewerVisible.value || filePreviewOpen.value
     ? VIEWER_Z.dialog
     : undefined,
 )
 
-watch([viewerVisible, videoViewerVisible, fileDetailOpen], ([imageOpen, videoOpen, fileOpen]) => {
+watch([viewerVisible, videoViewerVisible, filePreviewOpen], ([imageOpen, videoOpen, fileOpen]) => {
   if (!imageOpen && !videoOpen && !fileOpen) viewerToolbarPinned.value = false
 })
 </script>

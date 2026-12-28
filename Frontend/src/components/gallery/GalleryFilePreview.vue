@@ -5,11 +5,9 @@
     </div>
     <div class="gallery-file-preview__body">
       <p v-if="displayName" class="gallery-file-preview__name" :title="displayName">{{ displayName }}</p>
-      <template v-if="!nameOnly">
-        <p class="gallery-file-preview__line">{{ kindLabel }} · {{ formatLabel }}</p>
-        <p v-if="sizeText !== '—'" class="gallery-file-preview__line">{{ sizeText }}</p>
-        <p v-if="dateText" class="gallery-file-preview__line">{{ dateText }}</p>
-      </template>
+      <p class="gallery-file-preview__line">{{ kindLabel }} · {{ formatLabel }}</p>
+      <p v-if="sizeText !== '—'" class="gallery-file-preview__line">{{ sizeText }}</p>
+      <p v-if="dateText" class="gallery-file-preview__line">{{ dateText }}</p>
     </div>
   </div>
 </template>
@@ -40,7 +38,6 @@ const props = withDefaults(
     fileSize?: number
     date?: string
     compact?: boolean
-    nameOnly?: boolean
   }>(),
   {
     fileName: '',
@@ -48,7 +45,6 @@ const props = withDefaults(
     mediaKind: '',
     date: '',
     compact: false,
-    nameOnly: false,
   },
 )
 
@@ -178,14 +174,5 @@ const dateText = computed(() => props.date?.trim() ?? '')
 .gallery-file-preview.is-compact .gallery-file-preview__line {
   font-size: 10px;
   line-height: 1.4;
-}
-
-.gallery-file-preview__line--muted {
-  font-size: 11px;
-  color: rgba(29, 29, 31, 0.55);
-}
-
-.gallery-file-preview.is-compact .gallery-file-preview__line--muted {
-  display: none;
 }
 </style>

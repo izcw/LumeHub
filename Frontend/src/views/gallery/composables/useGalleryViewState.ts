@@ -12,7 +12,6 @@ import {
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
-import type { GalleryFileDetailPayload } from '@/components/viewers'
 import { useMasonryLayoutStore, type MasonryColumnChoice } from '@/stores/masonryLayout'
 import {
   useGallerySearchStore,
@@ -800,14 +799,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   const videoViewerItemIds = shallowRef<string[]>([])
   const videoViewerInitialIndex = ref(0)
 
-  const fileDetailOpen = ref(false)
   const filePreviewOpen = ref(false)
-  watch(fileDetailOpen, open => {
-    if (!open) filePreviewOpen.value = false
-  })
-  const fileDetailPayload = ref<GalleryFileDetailPayload | null>(null)
-  const fileDetailItemId = ref<string | null>(null)
-
   const viewerNavIndex = ref(0)
   const viewerNavCurrent = computed(() => viewerNavIndex.value + 1)
   const viewerNavTotal = computed(() => displayList.value.length)
@@ -815,7 +807,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   const viewerSkipExit = ref(false)
 
   const viewerToolbarItem = computed(() => {
-    if (!viewerVisible.value && !videoViewerVisible.value && !fileDetailOpen.value) {
+    if (!viewerVisible.value && !videoViewerVisible.value && !filePreviewOpen.value) {
       return null
     }
     return displayList.value[viewerNavIndex.value] ?? null
@@ -854,55 +846,18 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   function closeAllViewers() {
     viewerVisible.value = false
     videoViewerVisible.value = false
-    fileDetailOpen.value = false
+    filePreviewOpen.value = false
   }
 
-  function buildFileDetailPayload(item: GalleryListItem): GalleryFileDetailPayload {
-    return {
-      fullSrc: item.fullSrc,
-      shortUrl: item.shortUrl,
-      linkName: item.linkName,
-      title: item.title,
-      format: item.format,
-      mediaKind: item.mediaKind,
-      fileSize: item.fileSize,
-      uploadedAt: item.uploadedAt,
-      updatedAt: item.updatedAt,
-      categoryName: item.categoryName || categoryDisplayName.value,
-    }
-  }
-
-  function openFileDetail(item: GalleryListItem) {
+  function openFilePreview(item: GalleryListItem) {
     syncViewerNavIndex(item)
-    fileDetailItemId.value = item.id
     viewerVisible.value = false
     videoViewerVisible.value = false
-    fileDetailPayload.value = buildFileDetailPayload(item)
-    fileDetailOpen.value = true
+    filePreviewOpen.value = true
   }
 
-  function closeFileDetail() {
-    fileDetailOpen.value = false
-    fileDetailPayload.value = null
-    fileDetailItemId.value = null
-  }
-
-  function handleFileDetailDownload() {
-    const p = fileDetailPayload.value
-    if (!p?.fullSrc.trim()) return
-    const a = document.createElement('a')
-    a.href = p.fullSrc.trim()
-    a.download = p.linkName || linkNameFromResourceUrl(p.shortUrl || p.fullSrc)
-    a.target = '_blank'
-    a.rel = 'noopener'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-  }
-
-  function handleFileDetailCopyLink() {
-    const item = viewerToolbarItem.value
-    if (item) return handleItemCopyLink(item)
+  function closeFilePreview() {
+    filePreviewOpen.value = false
   }
 
   function findAdjacentGalleryItem(
@@ -925,13 +880,13 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       openImageViewer(item, fromRect)
       return
     }
-    openFileDetail(item)
+    openFilePreview(item)
   }
 
   function openVideoViewer(item: GalleryListItem, fromRect: DOMRect | null) {
     syncViewerNavIndex(item)
     viewerVisible.value = false
-    fileDetailOpen.value = false
+    filePreviewOpen.value = false
     startRect.value = fromRect
     videoViewerUrls.value = [item.fullSrc]
     videoViewerItemIds.value = [item.id]
@@ -942,7 +897,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   function openImageViewer(item: GalleryListItem, fromRect: DOMRect | null) {
     syncViewerNavIndex(item)
     videoViewerVisible.value = false
-    fileDetailOpen.value = false
+    filePreviewOpen.value = false
     startRect.value = fromRect
     viewerImages.value = [item.fullSrc]
     viewerLiveVideoUrls.value = [item.liveVideoUrl]
@@ -952,7 +907,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   }
 
   function handleViewerNavigate(direction: 'prev' | 'next', anchorItemId?: string) {
-    const anchorId = anchorItemId ?? fileDetailItemId.value ?? undefined
+    const anchorId = anchorItemId ?? viewerToolbarItem.value?.id
     if (!anchorId) return
     const adjacent = findAdjacentGalleryItem(anchorId, direction)
     if (!adjacent) return
@@ -975,8 +930,8 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
       return
     }
 
-    if (nextKind === 'file' && fileDetailOpen.value) {
-      openFileDetail(adjacent)
+    if (nextKind === 'file' && filePreviewOpen.value) {
+      openFilePreview(adjacent)
       return
     }
 
@@ -993,7 +948,6 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
 
   function handleCardView(item: GalleryListItem) {
     openViewerForGalleryItem(item, null)
-    filePreviewOpen.value = fileDetailOpen.value
   }
 
   function handleCardClick(event: MouseEvent, index: number) {
@@ -1020,7 +974,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     }
 
     if (!isGalleryImageItem(item)) {
-      openFileDetail(item)
+      openFilePreview(item)
       return
     }
 
@@ -1435,7 +1389,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     if (!previous) return
     const next = displayList.value.find(row => row.id === previous.id)
     if (!next) closeAllViewers()
-    else if (fileDetailOpen.value) openFileDetail(next)
+    else if (filePreviewOpen.value) openFilePreview(next)
     else if (next.fullSrc === previous.fullSrc) syncViewerNavIndex(next)
     else openViewerForGalleryItem(next, null)
   }
@@ -1827,9 +1781,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     videoViewerUrls,
     videoViewerItemIds,
     videoViewerInitialIndex,
-    fileDetailOpen,
     filePreviewOpen,
-    fileDetailPayload,
     viewerNavCurrent,
     viewerNavTotal,
     viewerToolbarItem,
@@ -1846,9 +1798,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     editPayload,
     closeItemEdit,
     handleItemEditSaved,
-    closeFileDetail,
-    handleFileDetailDownload,
-    handleFileDetailCopyLink,
+    closeFilePreview,
     passwordDialogInput,
     passwordDialogError,
     submitFolderPassword,

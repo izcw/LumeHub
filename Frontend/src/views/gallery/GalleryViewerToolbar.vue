@@ -8,7 +8,7 @@
     :show-admin-actions="showAdminActions"
     :show-transfer="showTransfer"
     delete-confirm-title="确定移入回收站吗？"
-    :view-href="item.fullSrc"
+    :view-href="hideView ? undefined : item.fullSrc"
     layout="inline"
     :surface="toolbarSurface"
     :floating-z-index="VIEWER_Z.float"
@@ -34,6 +34,7 @@ const props = defineProps<{
   item: GalleryDisplayItem | null
   showAdminActions?: boolean
   showTransfer?: boolean
+  hideView?: boolean
 }>()
 
 const emit = defineEmits<{
