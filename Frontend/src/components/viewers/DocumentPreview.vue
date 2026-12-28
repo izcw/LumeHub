@@ -68,7 +68,6 @@
             >
               ‹
             </button>
-            <span>{{ current }} / {{ total }}</span>
             <button
               type="button"
               aria-label="下一项"
@@ -78,16 +77,31 @@
               ›
             </button>
           </nav>
-          <slot name="toolbar" />
         </div>
       </footer>
     </div>
   </Dialog>
+  <Teleport to="body">
+    <div v-if="$slots.toolbar" ref="toolbarLayer" class="preview-toolbar-layer">
+      <ViewerChrome
+        :show-close="false"
+        :show-prev="false"
+        :show-next="false"
+        :show-prev-highlight="false"
+        :show-next-highlight="false"
+        :current="current"
+        :total="total"
+      >
+        <template #toolbar><slot name="toolbar" /></template>
+      </ViewerChrome>
+    </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import iconEdit from '@/assets/icon/edit.svg?url'
+import ViewerChrome from './shared/ViewerChrome.vue'
 import { VIEWER_Z } from './shared/viewerLayers'
 import Dialog from '@/components/shared-ui/Dialog.vue'
 import Button from '@/components/shared-ui/Button.vue'
@@ -118,6 +132,7 @@ const loading = ref(true),
   content = ref(''),
   html = ref('')
 const surface = ref<HTMLElement>()
+const toolbarLayer = ref<HTMLElement>()
 const note = computed(() => {
   if (kind === 'package' && ['zip', 'jar', 'epub'].includes(ext)) return '文件清单'
   if (kind === 'doc' || kind === 'package') return '文字预览 · 不含原文档的图片和排版'
@@ -245,19 +260,17 @@ function keydown(event: KeyboardEvent) {
   }
   if (event.key === 'Tab') {
     const panel = surface.value?.closest('[role="dialog"]')
-    const controls = panel?.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), audio, [tabindex="0"]',
+    const selector = 'button:not(:disabled), audio, [tabindex="0"]'
+    const controls = [panel, toolbarLayer.value].flatMap(root =>
+      Array.from(root?.querySelectorAll<HTMLElement>(selector) ?? []),
     )
-    if (!controls?.length) return
-    const first = controls[0]!
-    const last = controls[controls.length - 1]!
-    if (
-      document.activeElement === surface.value ||
-      document.activeElement === (event.shiftKey ? first : last)
-    ) {
-      event.preventDefault()
-      ;(event.shiftKey ? last : first).focus()
-    }
+    if (!controls.length) return
+    const index = controls.findIndex(control => control === document.activeElement)
+    const step = event.shiftKey ? -1 : 1
+    const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
+      : (index + step + controls.length) % controls.length
+    event.preventDefault()
+    controls[next]?.focus()
   }
   if (event.key === 'Escape') {
     event.preventDefault()
@@ -304,6 +317,15 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 }
+.preview-toolbar-layer {
+  position: fixed;
+  inset: 0;
+  @media (max-width: 768px) {
+    bottom: max(0px, env(safe-area-inset-bottom) - 24px);
+  }
+  pointer-events: none;
+  z-index: v-bind('VIEWER_Z.chrome');
+}
 .preview-footer {
   display: flex;
   align-items: center;
@@ -342,29 +364,20 @@ onBeforeUnmount(() => {
     opacity: 0.3;
     cursor: default;
   }
-  @media (max-width: 680px) {
-    flex-direction: column;
-    align-items: stretch;
-    padding-inline: 12px;
+  // Leave room for the floating bar where the dialog extends beneath it.
+  @media (max-height: 1020px) and (max-width: 1640px) {
+    padding-right: clamp(20px, calc(850px - 50vw), 318px);
+    min-height: 58px;
+    box-sizing: border-box;
+  }
+  @media (max-width: 768px) {
+    padding: 10px 12px max(68px, calc(44px + env(safe-area-inset-bottom)));
     gap: 6px;
     .preview-times {
-      justify-content: space-between;
       font-size: 11px;
       gap: 2px 8px;
     }
-    .preview-controls {
-      justify-content: space-between;
-      gap: 4px;
-    }
-    .preview-controls > :last-child {
-      margin-left: auto;
-    }
-    nav {
-      gap: 0;
-    }
-    nav span {
-      display: none;
-    }
+    nav { gap: 0; }
   }
 }
 .document-preview {
