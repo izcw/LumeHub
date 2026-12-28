@@ -11,6 +11,7 @@ export interface ToolProps {
 export interface ResourceTool {
   dirty: boolean
   blocked?: boolean
+  textLines?: number
   build: () => Promise<ResourceEdit> | ResourceEdit
 }
 

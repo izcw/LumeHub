@@ -801,6 +801,10 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
   const videoViewerInitialIndex = ref(0)
 
   const fileDetailOpen = ref(false)
+  const filePreviewOpen = ref(false)
+  watch(fileDetailOpen, open => {
+    if (!open) filePreviewOpen.value = false
+  })
   const fileDetailPayload = ref<GalleryFileDetailPayload | null>(null)
   const fileDetailItemId = ref<string | null>(null)
 
@@ -989,6 +993,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
 
   function handleCardView(item: GalleryListItem) {
     openViewerForGalleryItem(item, null)
+    filePreviewOpen.value = fileDetailOpen.value
   }
 
   function handleCardClick(event: MouseEvent, index: number) {
@@ -1823,6 +1828,7 @@ export function useGalleryViewState(folderKey: Ref<string> | ComputedRef<string>
     videoViewerItemIds,
     videoViewerInitialIndex,
     fileDetailOpen,
+    filePreviewOpen,
     fileDetailPayload,
     viewerNavCurrent,
     viewerNavTotal,

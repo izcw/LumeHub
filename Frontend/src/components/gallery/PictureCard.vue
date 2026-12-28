@@ -133,6 +133,7 @@
               :delete-confirm-title="deleteConfirmTitle"
               :view-href="viewHref"
               :surface="toolbarSurface"
+              @view="emit('view')"
               @restore="emit('restore')"
               @transfer="emit('transfer')"
               @delete="emit('delete')"

@@ -1,6 +1,6 @@
 <template>
   <Dialog
-    :open="open"
+    :open="open && !preview"
     title="文件详情"
     width="420px"
     height="auto"
@@ -9,6 +9,9 @@
     :z-index="2800"
     @close="emitClose"
   >
+    <template #headerTools>
+      <Button v-if="payload && previewKind(payload.fullSrc)" class="preview-entry" type="info" size="small" :icon-src="iconEye" @click="preview = true">预览</Button>
+    </template>
     <div v-if="payload" class="file-detail">
       <GalleryFilePreview
         show-details
@@ -29,17 +32,24 @@
       </div>
 
       <div class="file-detail__actions">
-        <Button native-type="button" @click="openFile">打开文件</Button>
-        <Button type="info" native-type="button" @click="emit('download')">下载</Button>
-        <Button type="info" native-type="button" @click="emit('share')">分享</Button>
-        <Button type="info" native-type="button" @click="emit('copy-link')">复制链接</Button>
+        <Button v-if="canEdit" :icon-src="iconEdit" @click="emit('edit')">编辑文件</Button>
+        <Button type="info" :icon-src="iconDownload" @click="emit('download')">下载</Button>
+        <Button type="info" :icon-src="iconShare" @click="emit('share')">分享</Button>
+        <Button type="info" :icon-src="iconCopy" @click="emit('copy-link')">复制链接</Button>
       </div>
     </div>
   </Dialog>
 
+  <DocumentPreview
+    v-if="open && preview && payload"
+    :key="payload.fullSrc"
+    :src="payload.fullSrc"
+    :name="displayName"
+    @close="preview = false"
+  />
   <Teleport to="body">
     <div
-      v-if="open"
+      v-if="open && !preview"
       class="file-detail-nav-layer"
       @mousemove="onNavLayerMouseMove"
       @mouseleave="onViewerMouseLeave"
@@ -65,7 +75,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, watch } from 'vue'
+import { computed, defineAsyncComponent, onUnmounted, watch } from 'vue'
+import iconEdit from '@/assets/icon/edit.svg?url'
+import iconDownload from '@/assets/icon/download.svg?url'
+import iconShare from '@/assets/icon/share.svg?url'
+import iconCopy from '@/assets/icon/copy.svg?url'
+import { previewKind } from './previewKind'
+import iconEye from '@/assets/icon/eye.svg?url'
 import Dialog from '@/components/shared-ui/Dialog.vue'
 import Button from '@/components/shared-ui/Button.vue'
 import GalleryFilePreview from '@/components/gallery/GalleryFilePreview.vue'
@@ -87,9 +103,13 @@ export type GalleryFileDetailPayload = {
   categoryName?: string
 }
 
+const DocumentPreview = defineAsyncComponent(() => import('./DocumentPreview.vue'))
+const preview = defineModel<boolean>('preview', { default: false })
+
 const props = withDefaults(
   defineProps<{
     open: boolean
+    canEdit?: boolean
     payload: GalleryFileDetailPayload | null
     navCurrent?: number
     navTotal?: number
@@ -104,6 +124,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: []
+  edit: []
   download: []
   share: []
   'copy-link': []
@@ -137,7 +158,7 @@ function onNavLayerMouseMove(event: MouseEvent) {
 }
 
 function onWheel(event: WheelEvent) {
-  if (!props.open || props.suspended || !navEligible.value) return
+  if (!props.open || preview.value || props.suspended || !navEligible.value) return
   event.preventDefault()
   wheelDeltaAccum += event.deltaY
   if (Math.abs(wheelDeltaAccum) < WHEEL_TRIGGER_DELTA) return
@@ -147,7 +168,7 @@ function onWheel(event: WheelEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (!props.open || props.suspended || !navEligible.value) return
+  if (!props.open || preview.value || props.suspended || !navEligible.value) return
   if (e.key === 'ArrowLeft') emitNavigate('prev')
   else if (e.key === 'ArrowRight') emitNavigate('next')
 }
@@ -203,15 +224,13 @@ const detailRows = computed(() => {
 function emitClose() {
   emit('close')
 }
-
-function openFile() {
-  const url = props.payload?.fullSrc?.trim()
-  if (!url) return
-  window.open(url, '_blank', 'noopener,noreferrer')
-}
 </script>
 
 <style scoped lang="scss">
+.preview-entry {
+  margin-left: auto;
+  :deep(.ui-button__icon) { width: 14px; height: 14px; }
+}
 .file-detail {
   padding: 8px 20px 20px;
 }
@@ -250,9 +269,35 @@ function openFile() {
 
 .file-detail__actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
   margin-top: 16px;
+  container-type: inline-size;
+
+  .ui-button {
+    min-width: 0;
+    padding-inline: 3px;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  :deep(.ui-button__icon) {
+    width: 14px;
+    height: 14px;
+  }
+
+  .is-primary :deep(.ui-button__icon) {
+    filter: brightness(0) invert(1);
+  }
+
+  @container (max-width: 355px) {
+    .ui-button {
+      flex-direction: column;
+      height: 54px;
+      padding-block: 6px;
+    }
+  }
 }
 
 .file-detail-nav-layer {

@@ -9,13 +9,25 @@
     @close="emitClose"
   >
     <template #title>
-      <div class="edit-heading">
+      <div class="edit-heading" :class="{ 'is-text': toolId === 'text' }">
         <strong>编辑资源</strong>
         <span class="edit-heading__name" :title="previewFileName">{{ previewFileName }}</span>
         <span v-if="replacementTask?.draftStorage && !replacementTask.stale" class="edit-heading__state" role="status">
           {{ replacementTask.draftStorage === 'local' ? '本地草稿' : '仅本页保留' }}
         </span>
         <span v-else-if="hasPendingChanges" class="edit-heading__state" role="status">未保存</span>
+      </div>
+    </template>
+    <template #headerTools>
+      <div
+        v-if="toolId === 'text' && activeTool?.textLines != null"
+        class="edit-text-tools"
+        :inert="busy || !!confirmation || shareOpen"
+      >
+        <span><strong>{{ format.toUpperCase() }}</strong> · {{ activeTool.textLines }} 行</span>
+        <Button size="small" type="info" @click="selectTool(activeTab !== 'text')">
+          {{ activeTab === 'text' ? '预览' : '编辑正文' }}
+        </Button>
       </div>
     </template>
     <div
@@ -2539,7 +2551,10 @@ $item-edit-crop-line: rgba(255, 255, 255, 0.94);
 $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
 
 .edit-heading {
-  margin-right: 44px;
+  min-width: 0;
+  &.is-text {
+    width: calc(78px + clamp(320px, 26vw, 388px) - 24px);
+  }
   display: flex;
   gap: 16px;
   align-items: center;
@@ -2567,6 +2582,21 @@ $item-edit-crop-shade: rgba(5, 7, 11, 0.64);
     font-weight: 500;
   }
 }
+.edit-text-tools {
+  display: flex;
+  flex: 1 0 auto;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-left: 16px;
+  white-space: nowrap;
+  color: #757575;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+
+  strong { color: #222; }
+}
+
 .edit-confirm {
   padding: 0 6px 12px;
   font-size: 14px;
@@ -4004,13 +4034,18 @@ $crop-corner-hit: 22px;
 
 @media (max-width: 540px) {
   .edit-heading {
-    margin-right: 38px;
-    gap: 10px;
+    gap: 8px;
     font-size: 16px;
   }
   .edit-heading__name {
     padding-left: 10px;
     font-size: 12px;
+  }
+  .edit-text-tools {
+    gap: 6px;
+    padding-left: 8px;
+    font-size: 11px;
+    .ui-button { padding-inline: 6px; }
   }
   .edit-heading__state {
     padding: 2px 5px;
@@ -4019,6 +4054,18 @@ $crop-corner-hit: 22px;
     flex-direction: column;
     min-height: 44px;
     gap: 4px;
+  }
+}
+@media (max-width: 380px) {
+  .edit-heading.is-text {
+    gap: 4px;
+    .edit-heading__name { padding-left: 4px; }
+  }
+  .edit-text-tools > span {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1.3;
   }
 }
 @media (max-height: 520px) {

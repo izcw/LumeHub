@@ -27,14 +27,6 @@
       <Button v-if="error" type="info" @click="load">重试</Button>
     </div>
     <template v-else>
-      <div class="tool-bar">
-        <span
-          >{{ format.toUpperCase() }} <span class="tool-muted">· {{ lines }} 行</span></span
-        >
-        <button type="button" @click="emit('select', !active)">
-          {{ active ? '预览' : '编辑正文' }}
-        </button>
-      </div>
       <div class="text-tool__page">
         <MarkdownEditor v-if="markdown && rich" v-model="content" :editing="active" />
         <textarea
@@ -59,7 +51,6 @@ import Button from '@/components/shared-ui/Button.vue'
 import { resourceFormat, type ToolProps } from './resourceTools'
 const MarkdownEditor = defineAsyncComponent(() => import('../MarkdownEditor.vue'))
 const props = defineProps<ToolProps>()
-const emit = defineEmits<{ select: [active: boolean] }>()
 const format = resourceFormat(props.payload)
 const markdown = format === 'md' || format === 'markdown'
 const rich = ref(markdown)
@@ -137,7 +128,8 @@ watch(content, () => {
 })
 onMounted(load)
 onBeforeUnmount(() => request?.abort())
-defineExpose({ dirty, build })
+const textLines = computed(() => loading.value || error.value ? undefined : lines.value)
+defineExpose({ dirty, build, textLines })
 </script>
 
 <style scoped lang="scss">

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 
@@ -5,9 +7,28 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
+// The CFB browser bundle declares a local CFB variable but only exports it in Node.
+function wordReader() {
+  const id = '\0word-cfb'
+  return {
+    name: 'word-cfb',
+    enforce: 'pre' as const,
+    resolveId(source: string) {
+      if (source === 'cfb') return id
+    },
+    load(source: string) {
+      if (source !== id) return
+      const bundle = createRequire(import.meta.url).resolve('cfb/dist/cfb.js')
+      return readFileSync(bundle, 'utf8') + '\nexport const { read, find } = CFB;'
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: [vue()],
+  plugins: [vue(), wordReader()],
+  worker: { plugins: () => [wordReader()] },
+  optimizeDeps: { exclude: ['cfb'] },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

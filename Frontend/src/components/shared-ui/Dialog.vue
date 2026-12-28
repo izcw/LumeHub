@@ -22,12 +22,13 @@
             aria-label="关闭"
             @click="emitClose"
           />
-          <div v-if="hasTitle" class="dialog-header">
+          <div v-if="hasTitle" class="dialog-header" :class="{ 'has-tools': !!slots.headerTools }">
             <div :id="resolvedTitleId" class="dialog-title">
               <slot name="title">
                 {{ props.title }}
               </slot>
             </div>
+            <slot name="headerTools" />
           </div>
           <div class="dialog-body" :class="{ 'is-body-padded': props.bodyPadded }">
             <slot />
@@ -241,6 +242,24 @@ $ease-brand: cubic-bezier(0.22, 1, 0.36, 1);
   .dialog-header {
     padding: 20px 24px 0;
     margin-bottom: 12px;
+  }
+
+  .dialog-header.has-tools {
+    display: flex;
+    align-items: center;
+    padding: 8px 56px 8px 24px;
+    margin-bottom: 0;
+
+    .dialog-title {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      min-height: 34px;
+    }
+
+    @media (max-width: 540px) {
+      padding-inline: 12px 46px;
+    }
   }
 
   .dialog-title {

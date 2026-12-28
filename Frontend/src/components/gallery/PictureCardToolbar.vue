@@ -21,43 +21,6 @@
           <img :src="iconRecover" alt="" draggable="false" />
         </div>
       </Tooltip>
-      <Tooltip v-if="showAdminActions" text="删除">
-        <Popconfirm
-          v-model:open="deleteConfirmOpen"
-          :title="deleteConfirmTitle"
-          confirm-text="删除"
-          @confirm="emit('delete')"
-        >
-          <template #trigger>
-            <div class="card-action" role="button" tabindex="0" aria-label="删除">
-              <img :src="iconDelete" alt="" draggable="false" />
-            </div>
-          </template>
-        </Popconfirm>
-      </Tooltip>
-      <Tooltip v-if="!deleteOnly && showAdminActions" text="编辑">
-        <div
-          class="card-action"
-          role="button"
-          tabindex="0"
-          aria-label="编辑"
-          @click="emit('edit')"
-        >
-          <img :src="iconEdit" alt="" draggable="false" />
-        </div>
-      </Tooltip>
-      <Tooltip v-if="!deleteOnly && viewHref" text="查看">
-        <a
-          class="card-action"
-          :href="viewHref"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="查看"
-          @click.stop
-        >
-          <img :src="iconEye" alt="" draggable="false" />
-        </a>
-      </Tooltip>
       <Tooltip v-if="!deleteOnly" text="下载">
         <div
           class="card-action"
@@ -79,15 +42,75 @@
           <img :src="iconCopy" alt="" draggable="false" />
         </button>
       </Tooltip>
+      <Popconfirm
+        v-if="showAdminActions || (!deleteOnly && viewHref)"
+        v-model:open="deleteConfirmOpen"
+        :title="deleteConfirmTitle"
+        confirm-text="删除"
+        @confirm="showAdminActions && emit('delete')"
+      >
+        <template #trigger>
+          <Tooltip v-if="deleteOnly" text="删除">
+            <button type="button" class="card-action" aria-label="删除">
+              <img :src="iconDelete" alt="" draggable="false" />
+            </button>
+          </Tooltip>
+          <button
+            v-else
+            ref="trigger"
+            type="button"
+            class="card-action card-more"
+            aria-label="更多"
+            :aria-expanded="moreOpen"
+            :aria-controls="moreOpen ? panelId : undefined"
+            @click.stop="toggleMore"
+          >
+            <img :src="iconMore" alt="" draggable="false" />
+          </button>
+        </template>
+      </Popconfirm>
+      <Teleport to="body">
+        <div
+          v-if="moreOpen"
+          :id="panelId"
+          ref="panel"
+          class="card-more-panel"
+          role="group"
+          aria-label="更多操作"
+          :style="{ zIndex: floatingZIndex ?? 9000 }"
+          @click.stop
+          @pointerdown.stop
+          @keydown.esc.stop.prevent="closeMore(true)"
+          @keydown.up.stop.prevent="moveFocus(-1)"
+          @keydown.down.stop.prevent="moveFocus(1)"
+        >
+          <button v-if="previewKind(viewHref)" type="button" @click="closeMore(); emit('view')">
+            <img :src="iconEye" alt="" draggable="false" />查看
+          </button>
+          <a v-else-if="viewHref" :href="viewHref" target="_blank" rel="noopener noreferrer" @click="closeMore()">
+            <img :src="iconEye" alt="" draggable="false" />查看
+          </a>
+          <template v-if="showAdminActions">
+            <button type="button" @click="edit">
+              <img :src="iconEdit" alt="" draggable="false" />编辑
+            </button>
+            <button type="button" class="danger" @click="confirmDelete">
+              <img :src="iconDelete" alt="" draggable="false" />删除
+            </button>
+          </template>
+        </div>
+      </Teleport>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, provide, ref, toRef, watch } from 'vue'
+import { computed, nextTick, provide, ref, toRef, useId, watch } from 'vue'
+import { previewKind } from '@/components/viewers/previewKind'
 import { galleryExtFromUrl } from '@/utils/galleryMedia'
 import { formatFileSize } from '@/utils/formatFileSize'
 import { FLOATING_UI_Z_INDEX_KEY } from '@/components/viewers/shared/viewerLayers'
+import iconMore from '@/assets/icon/more.svg?url'
 import iconDelete from '@/assets/icon/delete.svg?url'
 import iconRecover from '@/assets/icon/recover.svg?url'
 import iconEdit from '@/assets/icon/edit.svg?url'
@@ -123,6 +146,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   restore: []
+  view: []
   delete: []
   edit: []
   download: []
@@ -135,8 +159,74 @@ provide(FLOATING_UI_Z_INDEX_KEY, toRef(props, 'floatingZIndex'))
 
 const deleteConfirmOpen = ref(false)
 
-watch(deleteConfirmOpen, (open) => {
-  emit('pin-change', open)
+const moreOpen = ref(false)
+const panelId = useId()
+const trigger = ref<HTMLButtonElement>()
+const panel = ref<HTMLElement>()
+
+watch(() => moreOpen.value || deleteConfirmOpen.value, pinned => emit('pin-change', pinned))
+watch(() => [props.src, props.viewHref, props.showAdminActions], () => {
+  moreOpen.value = deleteConfirmOpen.value = false
+})
+
+function closeMore(restoreFocus = false) {
+  moreOpen.value = false
+  if (restoreFocus) trigger.value?.focus({ preventScroll: true })
+}
+
+function edit() {
+  closeMore()
+  emit('edit')
+}
+
+function confirmDelete() {
+  closeMore(true)
+  deleteConfirmOpen.value = true
+}
+
+function toggleMore() {
+  deleteConfirmOpen.value = false
+  moreOpen.value = !moreOpen.value
+}
+
+function moveFocus(step: number) {
+  const items = Array.from(panel.value?.querySelectorAll<HTMLElement>('a, button') ?? [])
+  const index = items.findIndex(item => item === document.activeElement)
+  items[(index + step + items.length) % items.length]?.focus({ preventScroll: true })
+}
+
+function positionPanel() {
+  if (!trigger.value || !panel.value) return
+  const { top, bottom, right } = trigger.value.getBoundingClientRect()
+  const { offsetHeight: height, offsetWidth: width } = panel.value
+  const y = top >= height + 16 ? top - height - 8 : bottom + 8
+  panel.value.style.top = Math.max(8, Math.min(y, innerHeight - height - 8)) + 'px'
+  panel.value.style.left = Math.max(8, Math.min(right - width, innerWidth - width - 8)) + 'px'
+}
+
+watch(moreOpen, async (open, _, onCleanup) => {
+  if (!open) return
+  await nextTick()
+  if (!moreOpen.value || !panel.value) return
+  positionPanel()
+  moveFocus(1)
+  const outside = (event: Event) => {
+    const node = event.target as Node
+    if (!trigger.value?.contains(node) && !panel.value?.contains(node)) closeMore()
+  }
+  const blur = () => closeMore()
+  document.addEventListener('pointerdown', outside, true)
+  document.addEventListener('focusin', outside)
+  window.addEventListener('blur', blur)
+  window.addEventListener('resize', positionPanel)
+  window.addEventListener('scroll', positionPanel, true)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', outside, true)
+    document.removeEventListener('focusin', outside)
+    window.removeEventListener('blur', blur)
+    window.removeEventListener('resize', positionPanel)
+    window.removeEventListener('scroll', positionPanel, true)
+  })
 })
 
 const deleteOnly = computed(() => props.deleteOnly === true)
@@ -309,7 +399,48 @@ const hasMetaStack = computed(() => Boolean(metaSizeText.value || metaFormatText
   .card-toolbar--inline .card-meta-stack { display: none; }
 }
 
-a.card-action {
-  text-decoration: none;
+.card-more img { width: 16px; height: 16px; }
+.card-more[aria-expanded="true"] { background: rgba(255, 255, 255, 0.18); }
+.card-toolbar--light .card-more[aria-expanded="true"] { background: rgba(0, 0, 0, 0.08); }
+
+.card-more-panel {
+  position: fixed;
+  width: 132px;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 6px 26px rgba(0, 0, 0, 0.14);
+  pointer-events: auto;
+
+  a, button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0 12px;
+    height: 35px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: #222;
+    text-decoration: none;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+
+    &:hover, &:focus-visible { background: #f3f3f3; outline: none; }
+    @media (pointer: coarse) { height: 44px; }
+  }
+
+  img { width: 15px; height: 15px; }
+  .danger {
+    color: #ce3030;
+    img { filter: brightness(0) saturate(100%) invert(27%) sepia(72%) saturate(2453%) hue-rotate(342deg); }
+    &:hover, &:focus-visible { background: #fff1f1; }
+  }
 }
 </style>

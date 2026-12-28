@@ -12,6 +12,7 @@
     layout="inline"
     :surface="toolbarSurface"
     :floating-z-index="VIEWER_Z.float"
+    @view="emit('view')"
     @delete="emit('delete')"
     @transfer="emit('transfer')"
     @edit="emit('edit')"
@@ -36,6 +37,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  view: []
   delete: []
   transfer: []
   edit: []

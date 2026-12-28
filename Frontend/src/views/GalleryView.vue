@@ -163,12 +163,15 @@
 
     <FileDetailViewer
       :open="fileDetailOpen"
+      v-model:preview="filePreviewOpen"
       :suspended="editDialogOpen || !!sharePayload"
       :payload="fileDetailPayload"
+      :can-edit="showGalleryAdminActions && !!viewerToolbarItem"
       :nav-current="viewerNavCurrent"
       :nav-total="viewerNavTotal"
       :toolbar-pinned="viewerToolbarPinned"
       @close="closeFileDetail"
+      @edit="viewerToolbarItem && openItemEdit(viewerToolbarItem)"
       @download="handleFileDetailDownload"
       @share="viewerToolbarItem && openItemShare(viewerToolbarItem)"
       @copy-link="handleFileDetailCopyLink"
@@ -179,6 +182,7 @@
           :item="viewerToolbarItem"
           :show-admin-actions="showGalleryAdminActions"
           :show-transfer="canTransferGalleryItem(viewerToolbarItem)"
+          @view="filePreviewOpen = true"
           @delete="handleItemDelete(viewerToolbarItem)"
           @transfer="openItemTransfer(viewerToolbarItem)"
           @edit="openItemEdit(viewerToolbarItem)"
@@ -318,6 +322,7 @@ const {
   videoViewerUrls,
   videoViewerItemIds,
   videoViewerInitialIndex,
+  filePreviewOpen,
   fileDetailOpen,
   fileDetailPayload,
   viewerNavCurrent,

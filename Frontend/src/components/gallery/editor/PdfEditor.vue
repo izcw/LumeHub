@@ -1,5 +1,5 @@
 <template>
-  <Teleport :to="panel">
+  <Teleport v-if="panel && !readOnly" :to="panel">
     <div class="resource-controls" v-if="selected">
       <div class="tool-metric">
         <span>当前页</span><strong>{{ index + 1 }} / {{ pages.length }}</strong>
@@ -25,8 +25,8 @@
         <span>{{ index + 1 }} / {{ pages.length }}</span>
         <button type="button" :disabled="index + 1 >= pages.length" @click="index++">下一页</button>
       </div>
-      <button v-if="!active" type="button" @click="emit('select', true)">整理页面</button>
-      <span v-else class="tool-muted">原第 {{ selected.id }} 页</span>
+      <button v-if="!readOnly && !active" type="button" @click="emit('select', true)">整理页面</button>
+      <span v-else-if="!readOnly" class="tool-muted">原第 {{ selected.id }} 页</span>
     </div>
     <div ref="stage" class="pdf-stage" :aria-busy="busy">
       <canvas v-show="selected && !error" ref="canvas" aria-label="PDF 页面预览" />
@@ -43,9 +43,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import Button from '@/components/shared-ui/Button.vue'
-import type { ToolProps } from './resourceTools'
 
-const props = defineProps<ToolProps>()
+
+const props = defineProps<{ payload: { fullSrc: string }; panel?: HTMLElement; active?: boolean; readOnly?: boolean }>()
 const emit = defineEmits<{ select: [active: boolean] }>()
 const stage = ref<HTMLElement>()
 const canvas = ref<HTMLCanvasElement>()
