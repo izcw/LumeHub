@@ -9,9 +9,6 @@
     :z-index="2800"
     @close="emitClose"
   >
-    <template #headerTools>
-      <Button v-if="payload && previewKind(payload.fullSrc)" class="preview-entry" type="info" size="small" :icon-src="iconEye" @click="preview = true">预览</Button>
-    </template>
     <div v-if="payload" class="file-detail">
       <GalleryFilePreview
         show-details
@@ -32,6 +29,13 @@
       </div>
 
       <div class="file-detail__actions">
+        <Button
+          v-if="previewKind(payload.fullSrc)"
+          class="preview-entry"
+          type="info"
+          :icon-src="iconEye"
+          @click="preview = true"
+        >预览</Button>
         <Button v-if="canEdit" :icon-src="iconEdit" @click="emit('edit')">编辑文件</Button>
         <Button type="info" :icon-src="iconDownload" @click="emit('download')">下载</Button>
         <Button type="info" :icon-src="iconShare" @click="emit('share')">分享</Button>
@@ -227,10 +231,6 @@ function emitClose() {
 </script>
 
 <style scoped lang="scss">
-.preview-entry {
-  margin-left: auto;
-  :deep(.ui-button__icon) { width: 14px; height: 14px; }
-}
 .file-detail {
   padding: 8px 20px 20px;
 }
@@ -291,12 +291,16 @@ function emitClose() {
     filter: brightness(0) invert(1);
   }
 
-  @container (max-width: 355px) {
+  @container (max-width: 400px) {
     .ui-button {
       flex-direction: column;
       height: 54px;
       padding-block: 6px;
     }
+  }
+
+  @container (max-width: 285px) {
+    .ui-button { font-size: 11px; padding-inline: 0; }
   }
 }
 
