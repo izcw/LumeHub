@@ -11,14 +11,10 @@
   >
     <div v-if="payload" class="file-detail">
       <GalleryFilePreview
-        show-details
+        name-only
         :src="payload.fullSrc"
         :file-name="displayName"
-        :format="payload.format"
         :media-kind="payload.mediaKind"
-        :file-size="payload.fileSize"
-        :uploaded-at="payload.uploadedAt"
-        :updated-at="payload.updatedAt"
       />
 
       <div class="file-detail__grid">
@@ -30,13 +26,13 @@
 
       <div class="file-detail__actions">
         <Button
-          v-if="previewKind(payload.fullSrc)"
+          v-if="canPreview"
           class="preview-entry"
-          type="info"
+          type="primary"
           :icon-src="iconEye"
           @click="preview = true"
         >预览</Button>
-        <Button v-if="canEdit" :icon-src="iconEdit" @click="emit('edit')">编辑文件</Button>
+        <Button v-if="canEdit" :type="canPreview ? 'info' : 'primary'" :icon-src="iconEdit" @click="emit('edit')">编辑文件</Button>
         <Button type="info" :icon-src="iconDownload" @click="emit('download')">下载</Button>
         <Button type="info" :icon-src="iconShare" @click="emit('share')">分享</Button>
         <Button type="info" :icon-src="iconCopy" @click="emit('copy-link')">复制链接</Button>
@@ -139,6 +135,7 @@ const { showPrevNav, showNextNav, showBottomBar, onViewerMouseMove, onViewerMous
   useViewerEdgeNav()
 const toolbarPinned = computed(() => props.toolbarPinned === true)
 
+const canPreview = computed(() => !!props.payload && !!previewKind(props.payload.fullSrc))
 const navEligible = computed(() => (props.navTotal ?? 0) > 1)
 const canPrev = computed(() => navEligible.value && (props.navCurrent ?? 0) > 1)
 const canNext = computed(() => navEligible.value && (props.navCurrent ?? 0) < (props.navTotal ?? 0))

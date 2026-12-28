@@ -5,16 +5,10 @@
     </div>
     <div class="gallery-file-preview__body">
       <p v-if="displayName" class="gallery-file-preview__name" :title="displayName">{{ displayName }}</p>
-      <p class="gallery-file-preview__line">{{ kindLabel }} · {{ formatLabel }}</p>
-      <p v-if="sizeText !== '—'" class="gallery-file-preview__line">{{ sizeText }}</p>
-      <p v-if="dateText" class="gallery-file-preview__line">{{ dateText }}</p>
-      <template v-if="showDetails">
-        <p v-if="uploadedText" class="gallery-file-preview__line gallery-file-preview__line--muted">
-          上传 {{ uploadedText }}
-        </p>
-        <p v-if="updatedText" class="gallery-file-preview__line gallery-file-preview__line--muted">
-          更新 {{ updatedText }}
-        </p>
+      <template v-if="!nameOnly">
+        <p class="gallery-file-preview__line">{{ kindLabel }} · {{ formatLabel }}</p>
+        <p v-if="sizeText !== '—'" class="gallery-file-preview__line">{{ sizeText }}</p>
+        <p v-if="dateText" class="gallery-file-preview__line">{{ dateText }}</p>
       </template>
     </div>
   </div>
@@ -45,20 +39,16 @@ const props = withDefaults(
     mediaKind?: string
     fileSize?: number
     date?: string
-    uploadedAt?: string
-    updatedAt?: string
     compact?: boolean
-    showDetails?: boolean
+    nameOnly?: boolean
   }>(),
   {
     fileName: '',
     format: '',
     mediaKind: '',
     date: '',
-    uploadedAt: '',
-    updatedAt: '',
     compact: false,
-    showDetails: false,
+    nameOnly: false,
   },
 )
 
@@ -111,17 +101,6 @@ const formatLabel = computed(
 )
 const sizeText = computed(() => formatFileSize(props.fileSize))
 const dateText = computed(() => props.date?.trim() ?? '')
-
-function formatDateTime(iso?: string): string {
-  const raw = iso?.trim()
-  if (!raw) return ''
-  const t = Date.parse(raw)
-  if (Number.isNaN(t)) return raw
-  return new Date(t).toLocaleString('zh-CN', { hour12: false })
-}
-
-const uploadedText = computed(() => formatDateTime(props.uploadedAt))
-const updatedText = computed(() => formatDateTime(props.updatedAt))
 </script>
 
 <style scoped lang="scss">
