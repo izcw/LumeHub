@@ -1,6 +1,10 @@
 import { onScopeDispose, ref, shallowReactive } from 'vue'
 
-type Frame = { src: string; owned?: boolean }
+type Frame = { src: string; bytes?: number }
+
+// Per viewer, in memory only. The active image can exceed the cache budget.
+const MAX_FRAMES = 6
+const MAX_BYTES = 160 * 1024 * 1024
 
 // Native progress events avoid Axios' throttling on short downloads. Keep the
 // response as a Blob so large photos don't have to be assembled in JS memory.
@@ -65,9 +69,8 @@ export function useOriginalImage() {
   const failed = ref(false)
   const progress = ref(0)
   const frames = shallowReactive(new Map<string, Frame>())
-  // Keep only versioned URL identities, never the decoded pixels or blobs.
-  const completed = new Set<string>()
   let selected = ''
+  let outgoing = ''
   let controller: AbortController | undefined
   let revealTimer: ReturnType<typeof setTimeout> | undefined
   let finishTimer: ReturnType<typeof setTimeout> | undefined
@@ -83,57 +86,85 @@ export function useOriginalImage() {
     progress.value = 0
   }
 
+  function remove(key: string, frame: Frame) {
+    if (frame.bytes) URL.revokeObjectURL(frame.src)
+    frames.delete(key)
+  }
+
   function releaseOld() {
+    outgoing = ''
+    trim()
+  }
+
+  function trim() {
+    let bytes = 0
+    for (const frame of frames.values()) bytes += frame.bytes ?? 0
+    // Map insertion order is recency order. Keep the outgoing image until
+    // the slide animation finishes, then evict the least recently used.
     for (const [key, frame] of frames) {
-      if (key === selected) continue
-      if (frame.owned) URL.revokeObjectURL(frame.src)
-      frames.delete(key)
+      if (key === selected || key === outgoing) continue
+      if (frame.bytes && frames.size <= MAX_FRAMES && bytes <= MAX_BYTES) continue
+      bytes -= frame.bytes ?? 0
+      remove(key, frame)
     }
   }
 
-  function clear() {
+  function close() {
     cancel()
     selected = ''
     releaseOld()
   }
 
+  function invalidate(items?: readonly { url: string }[]) {
+    if (!selected && !frames.size) return
+    const valid = items && new Set(items.map(item => item.url))
+    if (!valid?.has(selected)) {
+      cancel()
+      selected = ''
+    }
+    for (const [key, frame] of frames) {
+      if (!valid?.has(key)) remove(key, frame)
+    }
+  }
+
   async function load(src: string, preview?: string, fileSize?: number) {
     cancel()
-    if (!src) return clear()
-    // Keep just the outgoing frame alive during the slide transition.
+    if (!src) return close()
+    const hit = frames.get(src)
+    if (hit?.bytes) frames.delete(src)
     releaseOld()
+    outgoing = selected
     selected = src
-    if (frames.get(src)?.owned) return
+    if (hit?.bytes) {
+      frames.set(src, hit)
+      progress.value = 100
+      return
+    }
     frames.set(src, { src: preview && preview !== src ? preview : '' })
-    // Avoid flashing a bar for memory hits, revalidated files and fast downloads.
-    const reveal = () => { showProgress.value = true }
-    const previouslyLoaded = completed.has(src)
-    if (!previouslyLoaded) revealTimer = setTimeout(reveal, 180)
+    revealTimer = setTimeout(() => { showProgress.value = true }, 180)
     controller = new AbortController()
     const { signal } = controller
     let objectUrl = ''
+    let bytes = 0
     try {
       const url = new URL(src, document.baseURI)
       // Third-party images may be displayable without enabling CORS.
       // Leave those (and existing blob/data URLs) to the native image loader.
       if (url.origin === location.origin && /^https?:$/.test(url.protocol)) {
         const data = await downloadOriginal(url.href, signal, fileSize, percent => {
-          // Revalidation can be slow even when the file is cached. Only show
-          // progress again if an actual partial transfer continues long enough.
-          if (previouslyLoaded && !revealTimer && percent < 99)
-            revealTimer = setTimeout(reveal, 180)
           progress.value = Math.max(progress.value, percent)
         })
         if (signal.aborted) return
         clearTimeout(revealTimer)
+        bytes = data.size
         objectUrl = URL.createObjectURL(data)
       }
       const display = objectUrl || src
       await decode(display, signal)
       if (signal.aborted) return
-      completed.add(src)
-      frames.set(src, { src: display, owned: !!objectUrl })
+      frames.set(src, { src: display, bytes })
       objectUrl = ''
+      trim()
       // Only report completion once the original is ready to replace the
       // thumbnail. Keep the last frame visible without delaying the image.
       progress.value = 100
@@ -152,6 +183,6 @@ export function useOriginalImage() {
     }
   }
 
-  onScopeDispose(clear)
-  return { showProgress, failed, progress, frames, load, cancel, releaseOld, clear }
+  onScopeDispose(() => invalidate())
+  return { showProgress, failed, progress, frames, load, cancel, releaseOld, close, invalidate }
 }

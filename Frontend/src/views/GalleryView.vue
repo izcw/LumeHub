@@ -96,6 +96,8 @@
 
     <ImageViewer
       v-model:visible="viewerVisible"
+      :key="JSON.stringify([folderKey, auth.currentUser?.id, auth.canEditGallery])"
+      :cache-items="searchSourceRows"
       :images="viewerImages"
       :preview-src="viewerToolbarItem?.src"
       :file-size="viewerToolbarItem?.fileSize"
@@ -213,6 +215,7 @@
 </template>
 
 <script setup lang="ts">
+import { useAuthStore } from '@/stores/auth'
 import { defineAsyncComponent, ref, toRef, watch, computed } from 'vue'
 import BackToTop from '@/components/gallery/BackToTop.vue'
 import Header from '@/layout/header.vue'
@@ -235,6 +238,7 @@ const props = defineProps<{
   folderKey: string
 }>()
 
+const auth = useAuthStore()
 const viewerToolbarPinned = ref(false)
 
 const {

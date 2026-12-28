@@ -134,6 +134,7 @@ type Slide = { key: string; thumbnail?: string }
 const props = defineProps<{
   visible: boolean
   images: string[]
+  cacheItems: readonly { url: string }[]
   previewSrc?: string
   fileSize?: number
   liveVideoUrls?: (string | undefined)[]
@@ -168,6 +169,8 @@ const maskVisible = ref(false)
 const chromeVisible = ref(false)
 const currentIndex = ref(0)
 const original = useOriginalImage()
+// Finish updating the slide keys before releasing a replaced image.
+watch(() => props.cacheItems, items => original.invalidate(items), { flush: 'post' })
 const { showProgress, progress, failed } = original
 const imgRef = ref<HTMLImageElement | null>(null)
 const liveVideoRef = ref<HTMLVideoElement | null>(null)
@@ -707,7 +710,7 @@ watch(internalVisible, (open) => {
   if (open) window.addEventListener('keydown', onKeydown)
   else {
     window.removeEventListener('keydown', onKeydown)
-    original.clear()
+    original.close()
     naturalSizeCache.clear()
     slideCells.value = []
   }
