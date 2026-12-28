@@ -26,7 +26,15 @@
       >
     </template>
     <div class="preview-layout">
-      <section ref="surface" class="document-preview" tabindex="-1" aria-label="文件内容">
+      <section
+        ref="surface"
+        @touchstart.passive="startSwipe"
+        @touchend.passive="endSwipe"
+        @touchcancel="swipe = null"
+        class="document-preview"
+        tabindex="-1"
+        aria-label="文件内容"
+      >
         <div v-if="!kind" class="notice">此格式暂不支持在线预览，可在右下角下载文件。</div>
         <PdfViewer v-else-if="kind === 'pdf'" :payload="{ fullSrc: src }" read-only />
         <audio
@@ -58,41 +66,23 @@
           <span>上传时间 {{ formatDate(uploadedAt) }}</span>
           <span>更新时间 {{ formatDate(updatedAt) }}</span>
         </div>
-        <div class="preview-controls">
-          <nav v-if="total > 1" aria-label="切换资源">
-            <button
-              type="button"
-              aria-label="上一项"
-              :disabled="current <= 1"
-              @click="emit('navigate', 'prev')"
-            >
-              ‹
-            </button>
-            <button
-              type="button"
-              aria-label="下一项"
-              :disabled="current >= total"
-              @click="emit('navigate', 'next')"
-            >
-              ›
-            </button>
-          </nav>
-        </div>
       </footer>
     </div>
   </Dialog>
   <Teleport to="body">
-    <div v-if="$slots.toolbar" ref="toolbarLayer" class="preview-toolbar-layer">
+    <div ref="toolbarLayer" class="preview-toolbar-layer">
       <ViewerChrome
         :show-close="false"
-        :show-prev="false"
-        :show-next="false"
-        :show-prev-highlight="false"
-        :show-next-highlight="false"
+        :show-prev="current > 1 && !suspended"
+        :show-next="current < total && !suspended"
+        :show-prev-highlight="showPrevNav"
+        :show-next-highlight="showNextNav"
+        @prev="emit('navigate', 'prev')"
+        @next="emit('navigate', 'next')"
         :current="current"
         :total="total"
       >
-        <template #toolbar><slot name="toolbar" /></template>
+        <template v-if="$slots.toolbar" #toolbar><slot name="toolbar" /></template>
       </ViewerChrome>
     </div>
   </Teleport>
@@ -101,6 +91,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import iconEdit from '@/assets/icon/edit.svg?url'
+import { useViewerEdgeNav } from './shared/useViewerEdgeNav'
 import ViewerChrome from './shared/ViewerChrome.vue'
 import { VIEWER_Z } from './shared/viewerLayers'
 import Dialog from '@/components/shared-ui/Dialog.vue'
@@ -246,6 +237,42 @@ async function load() {
     loading.value = false
   }
 }
+const { showPrevNav, showNextNav, onViewerMouseMove, onViewerMouseLeave } = useViewerEdgeNav()
+let swipe: { x: number; y: number } | null = null
+function startSwipe(event: TouchEvent) {
+  swipe = null
+  const touch = event.touches[0]
+  if (!touch || event.touches.length !== 1 || props.suspended || props.total < 2) return
+  if (window.visualViewport && window.visualViewport.scale > 1) return
+  // Let media controls, wide tables and code blocks handle their own gestures.
+  let node = event.target instanceof HTMLElement ? event.target : null
+  if (node?.closest('button, audio, input, a')) return
+  while (node && node !== surface.value) {
+    if (node.scrollWidth > node.clientWidth && /auto|scroll/.test(getComputedStyle(node).overflowX))
+      return
+    node = node.parentElement
+  }
+  swipe = { x: touch.clientX, y: touch.clientY }
+}
+function endSwipe(event: TouchEvent) {
+  const start = swipe
+  swipe = null
+  const touch = event.changedTouches[0]
+  if (
+    !start ||
+    !touch ||
+    props.suspended ||
+    event.touches.length ||
+    window.getSelection()?.toString()
+  )
+    return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  if (Math.abs(dx) < Math.max(60, Math.abs(dy) * 2)) return
+  if (dx < 0 && props.current < props.total) emit('navigate', 'next')
+  if (dx > 0 && props.current > 1) emit('navigate', 'prev')
+}
+
 function keydown(event: KeyboardEvent) {
   if (props.suspended || event.defaultPrevented) return
   if (
@@ -261,14 +288,20 @@ function keydown(event: KeyboardEvent) {
   if (event.key === 'Tab') {
     const panel = surface.value?.closest('[role="dialog"]')
     const selector = 'button:not(:disabled), audio, [tabindex="0"]'
-    const controls = [panel, toolbarLayer.value].flatMap(root =>
-      Array.from(root?.querySelectorAll<HTMLElement>(selector) ?? []),
+    const controls = [panel, toolbarLayer.value].flatMap((root) =>
+      Array.from(root?.querySelectorAll<HTMLElement>(selector) ?? []).filter(
+        (el) => !el.classList.contains('viewer-nav'),
+      ),
     )
     if (!controls.length) return
-    const index = controls.findIndex(control => control === document.activeElement)
+    const index = controls.findIndex((control) => control === document.activeElement)
     const step = event.shiftKey ? -1 : 1
-    const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
-      : (index + step + controls.length) % controls.length
+    const next =
+      index < 0
+        ? event.shiftKey
+          ? controls.length - 1
+          : 0
+        : (index + step + controls.length) % controls.length
     event.preventDefault()
     controls[next]?.focus()
   }
@@ -280,10 +313,17 @@ function keydown(event: KeyboardEvent) {
 }
 onMounted(() => {
   surface.value?.focus({ preventScroll: true })
+  // The floating layer passes pointer events through to the dialog and backdrop.
+  document.documentElement.addEventListener('mousemove', onViewerMouseMove, true)
+  document.documentElement.addEventListener('mouseleave', onViewerMouseLeave)
+  window.addEventListener('blur', onViewerMouseLeave)
   window.addEventListener('keydown', keydown, true)
   void load()
 })
 onBeforeUnmount(() => {
+  document.documentElement.removeEventListener('mousemove', onViewerMouseMove, true)
+  document.documentElement.removeEventListener('mouseleave', onViewerMouseLeave)
+  window.removeEventListener('blur', onViewerMouseLeave)
   window.removeEventListener('keydown', keydown, true)
   controller.abort()
 })
@@ -342,28 +382,6 @@ onBeforeUnmount(() => {
     gap: 4px 18px;
     line-height: 1.5;
   }
-  .preview-controls,
-  nav {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    white-space: nowrap;
-  }
-  nav {
-    gap: 4px;
-  }
-  nav button {
-    border: 0;
-    background: transparent;
-    font-size: 22px;
-    cursor: pointer;
-    width: 28px;
-    height: 34px;
-  }
-  nav button:disabled {
-    opacity: 0.3;
-    cursor: default;
-  }
   // Leave room for the floating bar where the dialog extends beneath it.
   @media (max-height: 1020px) and (max-width: 1640px) {
     padding-right: clamp(20px, calc(850px - 50vw), 318px);
@@ -377,7 +395,6 @@ onBeforeUnmount(() => {
       font-size: 11px;
       gap: 2px 8px;
     }
-    nav { gap: 0; }
   }
 }
 .document-preview {
